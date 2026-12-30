@@ -18,6 +18,7 @@
 #include "inv.h"
 #include "levels/gendung.h"
 #include "minitext.h"
+#include "panels/quest_log.hpp"
 #include "panels/ui_panels.hpp"
 #include "qol/stash.h"
 #include "stores.h"
@@ -218,9 +219,17 @@ void RenderVirtualGamepad(SDL_Renderer *renderer)
 
 #ifdef USE_SDL3
 		SDL_FRect fsrc, fdst;
-		SDL_RectToFRect(src, &fsrc);
-		SDL_RectToFRect(dst, &fdst);
-		if (!SDL_RenderTexture(renderer, art.texture.get(), &fsrc, &fdst)) ErrSdl();
+		const SDL_FRect *srcRect = nullptr;
+		if (src != nullptr) {
+			SDL_RectToFRect(src, &fsrc);
+			srcRect = &fsrc;
+		}
+		const SDL_FRect *dstRect = nullptr;
+		if (dst != nullptr) {
+			SDL_RectToFRect(dst, &fdst);
+			dstRect = &fdst;
+		}
+		if (!SDL_RenderTexture(renderer, art.texture.get(), srcRect, dstRect)) ErrSdl();
 #else
 		if (SDL_RenderCopy(renderer, art.texture.get(), src, dst) <= -1) ErrSdl();
 #endif

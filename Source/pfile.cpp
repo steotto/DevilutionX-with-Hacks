@@ -5,12 +5,14 @@
  */
 #include "pfile.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include <ankerl/unordered_dense.h>
-#include <expected.hpp>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_iostream.h>
@@ -19,12 +21,14 @@
 #include <SDL.h>
 #endif
 
+#include "appfat.h"
 #include "codec.h"
 #include "engine/load_file.hpp"
 #include "engine/render/primitive_render.hpp"
 #include "game_mode.hpp"
 #include "loadsave.h"
 #include "menu.h"
+#include "mods/mod_identity.h"
 #include "mpq/mpq_common.hpp"
 #include "pack.h"
 #include "qol/stash.h"
@@ -36,6 +40,7 @@
 #include "utils/parse_int.hpp"
 #include "utils/paths.h"
 #include "utils/sdl_compat.h"
+#include "utils/status_macros.hpp"
 #include "utils/stdcompat/filesystem.hpp"
 #include "utils/str_cat.hpp"
 #include "utils/str_split.hpp"
@@ -45,6 +50,10 @@
 #include "utils/file_util.h"
 #else
 #include "mpq/mpq_reader.hpp"
+#endif
+
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
 #endif
 
 namespace devilution {
@@ -58,32 +67,52 @@ bool gbValidSaveFile;
 
 namespace {
 
+/** Set when saving fails, see `pfile_consume_save_failure`. */
+bool SaveFailed;
+
+bool ReportSaveResult(bool success)
+{
+	if (!success)
+		SaveFailed = true;
+	return success;
+}
+
 /** List of character names for the character selection screen. */
 char hero_names[MAX_CHARACTERS][PlayerNameLength];
 
+// Effective save-file extension token (no leading dot). Defaults to "sv"; an active mod may
+// override the save namespace by declaring `saveExtension` in its manifest.
+std::string_view GetSaveExtension()
+{
+	const std::string_view modExtension = GetActiveModSaveExtension();
+	return modExtension.empty() ? std::string_view("sv") : modExtension;
+}
+
 std::string GetSavePath(uint32_t saveNum, std::string_view savePrefix = {})
 {
+	const std::string_view ext = GetSaveExtension();
 	return StrCat(paths::PrefPath(), savePrefix,
 	    gbIsSpawn
 	        ? (gbIsMultiplayer ? "share_" : "spawn_")
 	        : (gbIsMultiplayer ? "multi_" : "single_"),
 	    saveNum,
 #ifdef UNPACKED_SAVES
-	    gbIsHellfire ? "_hsv" DIRECTORY_SEPARATOR_STR : "_sv" DIRECTORY_SEPARATOR_STR
+	    "_", ext, DIRECTORY_SEPARATOR_STR
 #else
-	    gbIsHellfire ? ".hsv" : ".sv"
+	    ".", ext
 #endif
 	);
 }
 
 std::string GetStashSavePath()
 {
+	const std::string_view ext = GetSaveExtension();
 	return StrCat(paths::PrefPath(),
 	    gbIsSpawn ? "stash_spawn" : "stash",
 #ifdef UNPACKED_SAVES
-	    gbIsHellfire ? "_hsv" DIRECTORY_SEPARATOR_STR : "_sv" DIRECTORY_SEPARATOR_STR
+	    "_", ext, DIRECTORY_SEPARATOR_STR
 #else
-	    gbIsHellfire ? ".hsv" : ".sv"
+	    ".", ext
 #endif
 	);
 }
@@ -160,14 +189,14 @@ void EncodeHero(SaveWriter &saveWriter, const PlayerPack *pack)
 	saveWriter.WriteFile("hero", packed.get(), packedLen);
 }
 
-SaveWriter GetSaveWriter(uint32_t saveNum)
+SaveWriter GetSaveWriter(uint32_t saveNum, bool carryForward = true)
 {
-	return SaveWriter(GetSavePath(saveNum));
+	return SaveWriter(GetSavePath(saveNum), carryForward);
 }
 
 SaveWriter GetStashWriter()
 {
-	return SaveWriter(GetStashSavePath());
+	return SaveWriter(GetStashSavePath(), /*carryForward=*/true);
 }
 
 #ifndef DISABLE_DEMOMODE
@@ -247,8 +276,10 @@ std::optional<SaveReader> CreateSaveReader(std::string &&path)
 		return std::nullopt;
 	return SaveReader(std::move(path));
 #else
-	std::int32_t error;
-	return MpqArchive::Open(path.c_str(), error);
+	RestoreInterruptedMove(path.c_str());
+	std::expected<MpqArchive, std::string> opened = MpqArchive::Open(path.c_str());
+	if (!opened.has_value()) return std::nullopt;
+	return std::move(*opened);
 #endif
 }
 
@@ -264,7 +295,7 @@ struct CompareInfo {
 struct CompareCounter {
 	int reference;
 	int actual;
-	int max() const
+	[[nodiscard]] int max() const
 	{
 		return std::max(reference, actual);
 	}
@@ -295,7 +326,7 @@ void CreateDetailDiffs(std::string_view prefix, std::string_view memoryMapFile, 
 		return;
 	}
 
-	const size_t readBytes = static_cast<size_t>(SDL_GetIOSize(handle));
+	const auto readBytes = static_cast<size_t>(SDL_GetIOSize(handle));
 	const std::unique_ptr<std::byte[]> memoryMapFileData { new std::byte[readBytes] };
 	SDL_ReadIO(handle, memoryMapFileData.get(), readBytes);
 	SDL_CloseIO(handle);
@@ -392,7 +423,7 @@ void CreateDetailDiffs(std::string_view prefix, std::string_view memoryMapFile, 
 			const ParseIntResult<size_t> parsedBytes = ParseInt<size_t>(bitsAsString);
 			if (!parsedBytes.has_value())
 				app_fatal(StrCat("Failed to parse ", bitsAsString, " as size_t"));
-			const size_t bytes = static_cast<size_t>(parsedBytes.value() / 8);
+			const auto bytes = static_cast<size_t>(parsedBytes.value() / 8);
 
 			if (command == "LT") {
 				const int32_t valueReference = read32BitInt(compareInfoReference, false);
@@ -421,7 +452,7 @@ void CreateDetailDiffs(std::string_view prefix, std::string_view memoryMapFile, 
 			const ParseIntResult<size_t> parsedBytes = ParseInt<size_t>(bitsAsString);
 			if (!parsedBytes.has_value())
 				app_fatal(StrCat("Failed to parse ", bitsAsString, " as size_t"));
-			const size_t bytes = static_cast<size_t>(parsedBytes.value() / 8);
+			const auto bytes = static_cast<size_t>(parsedBytes.value() / 8);
 			for (int i = 0; i < count.max(); i++) {
 				count.checkIfDataExists(i, compareInfoReference, compareInfoActual);
 				if (!compareBytes(bytes)) {
@@ -567,13 +598,15 @@ bool SaveWriter::WriteFile(const char *filename, const std::byte *data, size_t s
 	const std::string path = dir_ + filename;
 	FILE *file = OpenFile(path.c_str(), "wb");
 	if (file == nullptr) {
+		failed_ = true;
 		return false;
 	}
-	if (std::fwrite(data, size, 1, file) != 1) {
-		std::fclose(file);
+	const bool written = std::fwrite(data, size, 1, file) == 1;
+	const bool closed = std::fclose(file) == 0;
+	if (!written || !closed) {
+		failed_ = true;
 		return false;
 	}
-	std::fclose(file);
 	return true;
 }
 
@@ -623,10 +656,36 @@ const char *pfile_get_password()
 	return gbIsMultiplayer ? PASSWORD_MULTI : PASSWORD_SINGLE;
 }
 
-void pfile_write_hero(bool writeGameData)
+bool pfile_consume_save_failure()
 {
-	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
+	const bool result = SaveFailed;
+	SaveFailed = false;
+	return result;
+}
+
+bool pfile_write_hero(bool writeGameData)
+{
+	SaveWriter saveWriter = GetSaveWriter(gSaveNumber, /*carryForward=*/writeGameData);
 	pfile_write_hero(saveWriter, writeGameData);
+	const bool success = ReportSaveResult(saveWriter.Close());
+
+#ifdef __EMSCRIPTEN__
+	// Persist saves to IndexedDB for browser storage
+	emscripten_run_script("if (typeof Module !== 'undefined' && Module.saveToIndexedDB) Module.saveToIndexedDB();");
+#endif
+	return success;
+}
+
+bool pfile_write_hero_only()
+{
+	SaveWriter saveWriter = GetSaveWriter(gSaveNumber, /*carryForward=*/true);
+	pfile_write_hero(saveWriter, /*writeGameData=*/false);
+	const bool success = ReportSaveResult(saveWriter.Close());
+
+#ifdef __EMSCRIPTEN__
+	emscripten_run_script("if (typeof Module !== 'undefined' && Module.saveToIndexedDB) Module.saveToIndexedDB();");
+#endif
+	return success;
 }
 
 #ifndef DISABLE_DEMOMODE
@@ -656,16 +715,21 @@ HeroCompareResult pfile_compare_hero_demo(int demo, bool logDetails)
 }
 #endif
 
-void sfile_write_stash()
+bool sfile_write_stash()
 {
 	if (!Stash.dirty)
-		return;
+		return true;
 
 	SaveWriter stashWriter = GetStashWriter();
 
 	SaveStash(stashWriter);
 
+	// Keep the stash marked as dirty on failure so that the next save tries again.
+	if (!ReportSaveResult(stashWriter.Close()))
+		return false;
+
 	Stash.dirty = false;
+	return true;
 }
 
 bool pfile_ui_set_hero_infos(bool (*uiAddHeroInfo)(_uiheroinfo *))
@@ -679,7 +743,7 @@ bool pfile_ui_set_hero_infos(bool (*uiAddHeroInfo)(_uiheroinfo *))
 			if (ReadHero(*archive, &pkplr)) {
 				_uiheroinfo uihero;
 				uihero.saveNumber = i;
-				strcpy(hero_names[i], pkplr.pName);
+				CopyUtf8(hero_names[i], std::string_view(pkplr.pName, PlayerNameLength), sizeof(hero_names[i]));
 				const bool hasSaveGame = ArchiveContainsGame(*archive);
 				if (hasSaveGame)
 					pkplr.bIsHellfire = gbIsHellfireSaveGame ? 1 : 0;
@@ -730,7 +794,7 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 
 	giNumberOfLevels = gbIsHellfire ? 25 : 17;
 
-	SaveWriter saveWriter = GetSaveWriter(saveNum);
+	SaveWriter saveWriter = GetSaveWriter(saveNum, /*carryForward=*/false);
 	saveWriter.RemoveHashEntries(GetFileName);
 	CopyUtf8(hero_names[saveNum], heroinfo->name, sizeof(hero_names[saveNum]));
 
@@ -745,6 +809,10 @@ bool pfile_ui_save_create(_uiheroinfo *heroinfo)
 		SaveHeroItems(saveWriter, player);
 	}
 
+	if (!saveWriter.Close()) {
+		hero_names[saveNum][0] = '\0';
+		return false;
+	}
 	return true;
 }
 
@@ -753,7 +821,7 @@ bool pfile_delete_save(_uiheroinfo *heroInfo)
 	const uint32_t saveNum = heroInfo->saveNumber;
 	if (saveNum < MAX_CHARACTERS) {
 		hero_names[saveNum][0] = '\0';
-		RemoveFile(GetSavePath(saveNum).c_str());
+		RemoveFileAndBackup(GetSavePath(saveNum).c_str());
 	}
 	return true;
 }
@@ -779,25 +847,30 @@ void pfile_read_player_from_save(uint32_t saveNum, Player &player)
 	CalcPlrInv(player, false);
 }
 
-void pfile_save_level()
+bool pfile_save_level()
 {
 	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
 	SaveLevel(saveWriter);
+	return ReportSaveResult(saveWriter.Close());
 }
 
-tl::expected<void, std::string> pfile_convert_levels()
+std::expected<void, std::string> pfile_convert_levels()
 {
 	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
-	return ConvertLevels(saveWriter);
+	RETURN_IF_ERROR(ConvertLevels(saveWriter));
+	if (!saveWriter.Close())
+		return std::unexpected(std::string(_("Unable to save the game.")));
+	return {};
 }
 
-void pfile_remove_temp_files()
+bool pfile_remove_temp_files()
 {
 	if (gbIsMultiplayer)
-		return;
+		return true;
 
-	SaveWriter saveWriter = GetSaveWriter(gSaveNumber);
+	SaveWriter saveWriter = GetSaveWriter(gSaveNumber, /*carryForward=*/true);
 	saveWriter.RemoveHashEntries(GetTempSaveNames);
+	return ReportSaveResult(saveWriter.Close());
 }
 
 void pfile_update(bool forceSave)

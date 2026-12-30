@@ -8,9 +8,12 @@
 #include <array>
 #include <cstdint>
 
-#include "effects.h"
+#include <magic_enum/magic_enum.hpp>
+
+#include "sound_effect_enums.h"
 #include "tables/itemdat.h"
 #include "tables/spelldat.h"
+#include "utils/fixed_point.hpp"
 
 namespace devilution {
 
@@ -41,6 +44,19 @@ enum class PlayerClassFlag : uint8_t {
 };
 use_enum_as_flags(PlayerClassFlag);
 
+enum class PlayerClassAvailabilityFlag : uint8_t {
+	// clang-format off
+	Spawn = 0,
+	Retail = 1 << 0,
+	Hellfire = 1 << 1,
+	BardTest = 1 << 2,
+	BarbarianTest = 1 << 3,
+
+	Last = BarbarianTest
+	// clang-format on
+};
+use_enum_as_flags(PlayerClassAvailabilityFlag);
+
 struct PlayerData {
 	/* Class Name */
 	std::string className;
@@ -55,6 +71,8 @@ struct PlayerData {
 struct ClassAttributes {
 	/* Class Flags */
 	PlayerClassFlag classFlags;
+	/* Class Availability Flags */
+	PlayerClassAvailabilityFlag classAvailabilityFlags;
 	/* Class Starting Strength Stat */
 	uint8_t baseStr;
 	/* Class Starting Magic Stat */
@@ -72,21 +90,33 @@ struct ClassAttributes {
 	/* Class Maximum Vitality Stat */
 	uint8_t maxVit;
 	/* Class Life Adjustment */
-	int16_t adjLife;
+	Fixed10_6 adjLife;
 	/* Class Mana Adjustment */
-	int16_t adjMana;
+	Fixed10_6 adjMana;
 	/* Life gained on level up */
-	int16_t lvlLife;
+	Fixed10_6 lvlLife;
 	/* Mana gained on level up */
-	int16_t lvlMana;
+	Fixed10_6 lvlMana;
 	/* Life from base Vitality */
-	int16_t chrLife;
+	Fixed10_6 chrLife;
 	/* Mana from base Magic */
-	int16_t chrMana;
+	Fixed10_6 chrMana;
 	/* Life from item bonus Vitality */
-	int16_t itmLife;
+	Fixed10_6 itmLife;
 	/* Mana from item bonus Magic */
-	int16_t itmMana;
+	Fixed10_6 itmMana;
+	/* Mana cost multipler */
+	Fixed10_6 manaCost;
+	/* Life restore item multipler */
+	Fixed10_6 itmRestoreLife;
+	/* Mana restore item multipler */
+	Fixed10_6 itmRestoreMana;
+	/* Life restore spell multipler */
+	Fixed10_6 splRestoreLife;
+	/* Mana restore spell multipler */
+	Fixed10_6 splRestoreMana;
+	/* Life restore heal other multipler */
+	Fixed10_6 healOtherRestoreLife;
 };
 
 const ClassAttributes &GetClassAttributes(HeroClass playerClass);
@@ -133,6 +163,12 @@ struct PlayerSpriteData {
 	char classChar;
 	/* Class TRN file */
 	std::string trn;
+	/* Portrait sprite offsets in town */
+	Point partyOffsetTown;
+	/* Portrait sprite offsets in dungeon */
+	Point partyOffsetDungeon;
+	/* Portrait sprite offsets dead */
+	Point partyOffsetDead;
 	/* Sprite width: Stand */
 	uint8_t stand;
 	/* Sprite width: Walk */
@@ -234,4 +270,10 @@ template <>
 struct magic_enum::customize::enum_range<devilution::PlayerClassFlag> {
 	static constexpr uint8_t min = static_cast<uint64_t>(devilution::PlayerClassFlag::None);
 	static constexpr uint8_t max = static_cast<uint64_t>(devilution::PlayerClassFlag::Last);
+};
+
+template <>
+struct magic_enum::customize::enum_range<devilution::PlayerClassAvailabilityFlag> {
+	static constexpr uint8_t min = static_cast<uint64_t>(devilution::PlayerClassAvailabilityFlag::Spawn);
+	static constexpr uint8_t max = static_cast<uint64_t>(devilution::PlayerClassAvailabilityFlag::Last);
 };

@@ -10,18 +10,252 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Features
 
 #### Graphics / Audio
+
 - Better use of colors to differentiate players in multiplayer
 
 ### Bug Fixes
 
+#### Gameplay
+
+- Diablo: Show the correct monster health for Nightmare and Hell in Single Player
+- Diablo: Acid and magma balls no longer hang in place when fired at their own tile
+
 #### Graphics / Audio
 
-- Music doesn't unmute when focus is lost on level transition with Auto Pause On Focus Lost disabled
 - Image ghosting visible on border of map in higher resolutions
+
+## DevilutionX 1.5.6
+
+### Features
+
+#### Platforms
+
+- Android: Size the game correctly when the on-screen keyboard is hidden
+
+### Bug Fixes
+
+#### Gameplay
+
+- Diablo: Correct Diablo's armor class
+- Diablo: Monsters on Nightmare and Hell gets half the health bonus in Single Player
+- Hellfire: Crypt decorations are no longer placed over doors and set pieces
+- Hellfire: Quick and Fast Attack now also speed up bow attacks
+- Hellfire: Use Hellfire's own default quick messages
+- Spawn: Items no longer roll affixes and unique items that are not in the shareware version
+- Fix Cost of Wisdom shrine resetting base mana to 0
+- Fix crash when loading a save with invalid light sources
+
+#### Multiplayer
+
+- Fix potential item deletion when dropping a large amount of items and leaving the level
+- Fix Resurrect beams appearing on levels it wasn't cast on
+- Fix Resurrect leaving players in an invalid state
+- Fix crash when a remote player changes equipment mid-action
+- Fix connection issues during the ZeroTier handshake
+- Fix crash when reopening the chat box after closing it with text selected
+- Fix crashes and memory corruption caused by malformed network messages from other players
+- Fix golems being invisible to joining players if an earlier golem had died on the level
+
+#### Graphics / Audio
+
+- Bring back the Upscale option in the settings menu
+- Fix the screen freezing when changing the resolution
+- Fix crash when Integer Scaling is enabled and the resolution is larger than the display
+- Fix stray pixels in some player animations
+- Fix music not unmuting after a level transition while unfocused with Auto Pause On Focus Lost disabled
+- Fix a broken wall tile in the Catacombs
+
+#### Platforms
+
+- Amiga: Fix crash on startup
+- Amiga: Fix missing info panel text and broken progress bar
+- Android: Bring back the options to quit the game
+
+#### Controls
+
+- Gamepad: Fix the wrong item being used or moved when pressing two action buttons at once with the stash open
 
 #### Stability / Performance / System
 
-- Crashes related to player graphics rendering in death state
+- Fix game freezing while generating some Catacombs levels
+- Fix crash when a level has no regular monsters to place
+- Fix undefined behavior when processing network packets
+- Fix crash when assigning stat points while dead
+- Validate player indices, player names, echo packets and level data received over the network
+- Validate spell IDs when loading save games
+- Fix saves being wiped or damaged when saving fails or is interrupted
+- Show a message when the game could not be saved
+- Hide "New Hero" when there is no room for more heroes
+- Fix crash when showing staff charges in Greek
+
+### Known issues
+
+#### Platforms
+
+- PS4 and Xbox (original) builds are not available for this release
+
+## DevilutionX 1.5.5
+
+### Features
+
+#### Multiplayer
+
+- Adjust multiplayer game speeds
+- Validate character names
+
+#### Controls
+
+- Enable CTRL + mouse scroll wheel for map zoom
+
+#### Platforms
+
+- Android: Check if a file browser is installed when importing data
+- Android: Show "Import Data" on the setup screen
+- iOS: Add support for multiplayer via ZeroTier
+- Linux: Align icon with Android
+
+#### Translations
+
+- Update Polish translation
+- Update Russian translation
+
+#### Stability / Performance / System
+
+- Fix crash when a TCP connection times out
+- Guard against stash corruption
+- Improve text input handling
+
+### Bug Fixes
+
+#### Platforms
+
+- Android: Prevent demo and translation files from being cleared each week
+- Tiger: Fix icon
+
+#### Controls
+
+- Correct scroll descriptions when using a gamepad
+
+#### Gameplay
+
+- Add Murphy to Crippling Shrines
+- Make Auto Refill Belt work properly
+- Make ears usable
+- Prevent attacking dead monsters
+
+#### Stability / Performance / System
+
+- Fix incorrect CLX rendering
+
+## DevilutionX 1.5.4
+
+### Features
+
+#### Multiplayer
+
+- Make invalid items unusable
+
+#### Controls
+
+- Better support for various gamepads
+- Gamepad: Improve navigation of the stash
+- Improve keymapper options
+
+#### Platforms
+
+- Added support for macOS 10.4 PowerPC
+- Added support for Windows XP
+- Android: Avoid game lagging on devices that can switch refresh rates
+- Correct networking support on big-endian systems
+- iOS: High refresh rate support
+- Xbox One/Series: Include translations
+
+#### Translations
+
+- Improve rendering of Turkish texts
+- Update Italian translation
+- Update Russian translation
+- Update Ukrainian translation
+
+#### Stability / Performance / System
+
+- Fix crashes on device hot-plugging
+- Fix game crash
+- Hide Upscale option in the Settings menu to avoid stability issues
+- Looser validation in Single Player games
+- Make file sync services less likely to corrupt saves
+- Make it clearer how to switch between Hellfire and Diablo
+- Use available screen space in the Settings menu
+
+### Bug Fixes
+
+#### Gameplay
+
+- Fix being able to repair equipped items for free
+- Fix game freezing when loading Lazarus lair from a save game
+- Unique drops now reset on a new game
+- Wake up the whole pack of Gargoyles when disturbed
+
+#### Platforms
+
+- Android: Fix performance and audio issues on recent versions
+- Android: Fix full immersive mode in Android 9 and higher
+- Incorrect menu graphics on DirectFB devices
+- PS4/Switch/Vita/Xbox One/Series: Correct controller mapping
+
+#### Multiplayer
+
+- Correct some item validation
+- Fix items being lost when held in the cursor during lag spikes
+
+### Bugfixes for original Diablo bugs
+
+#### Gameplay
+
+- Fix non-solid fences in the caves
+
+### Bugfixes for original Hellfire bugs
+
+#### Gameplay
+
+- Fix incorrectly solid tile next to crypt stairs down
+
+#### Multiplayer
+
+- Fix runes not being seen as a player spell in PvP
+
+## DevilutionX 1.5.3
+
+### Bug Fixes
+
+#### Multiplayer
+
+- Resolved validation multiplayer errors.
+
+#### Translations
+
+- Added Hungarian translation.
+- Added Turkish translation.
+
+#### Stability / Performance / System
+
+- Fixed issue where a line is repeated in the info panel.
+- Fixed errors when converting Hellfire saved games.
+- Miyoo Mini: Update integration.
+- Android: Update integration (now requires Android 5.0).
+- Android: Improved the data import dialog.
+- Android: Game now runs full screen on devices with a notch.
+- Windows: Fix non-English TCP error messages.
+
+### Bugfixes for original Diablo bugs
+
+#### Gameplay
+
+- Fixed item repairs with multiple gold piles.
+
+#### Known Issues
+
+- An Amiga build is not available for this release
 
 ## DevilutionX 1.5.2
 
@@ -63,7 +297,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Move hp/mana display and item graphics to gameplay options
 - Validate properties when reloading items
 - Demomode: Improve replay stability
-- Update [Discord link](https://discord.gg/devilutionx)
+- Update [Discord link](https://discord.gg/devilutionx-518540764754608128)
 - Display save game confirmation
 - Reduce ram usage
 

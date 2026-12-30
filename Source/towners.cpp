@@ -2,21 +2,26 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #include "cursor.h"
+#include "cursor_defs.hpp"
 #include "engine/clx_sprite.hpp"
 #include "engine/load_cel.hpp"
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "game_mode.hpp"
 #include "inv.h"
+#include "levels/town_data.h"
 #include "minitext.h"
 #include "stores.h"
 #include "tables/textdat.h"
 #include "tables/townerdat.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
+#include "utils/log.hpp"
 #include "utils/str_case.hpp"
 
 namespace devilution {
@@ -28,6 +33,9 @@ int CowClicks;
 
 /** Specifies the active sound effect ID for interacting with cows. */
 SfxID CowPlaying = SfxID::None;
+
+/** Towner entries for the currently loaded town (kept alive for string_view/span users). */
+std::vector<TownerDataEntry> ActiveTownerEntries;
 
 /** Storage for animation order data loaded from TSV (needs stable addresses for span). */
 std::vector<std::vector<uint8_t>> TownerAnimOrderStorage;
@@ -91,8 +99,8 @@ void NewTownerAnim(Towner &towner, ClxSpriteList sprites, uint8_t numFrames, int
 void InitTownerInfo(Towner &towner, const TownerData &townerData, const TownerDataEntry &entry)
 {
 	towner._ttype = townerData.type;
-	auto nameIt = TownerLongNames.find(townerData.type);
-	towner.name = nameIt != TownerLongNames.end() ? _(nameIt->second.c_str()) : std::string_view(entry.name);
+	towner.name = _(entry.name.c_str());
+	towner.shortName = entry.shortName.empty() ? towner.name : _(entry.shortName.c_str());
 	towner.position = entry.position;
 	towner.talk = townerData.talk;
 
@@ -367,8 +375,9 @@ void TalkToWitch(Player &player, Towner & /*witch*/)
 				}
 			}
 			if (Quests[Q_MUSHROOM]._qvar1 >= QS_MUSHGIVEN) {
-				if (HasInventoryItemWithId(player, IDI_BRAIN)) {
+				if (HasInventoryItemWithId(player, IDI_BRAIN) && Quests[Q_MUSHROOM]._qvar2 != TEXT_MUSH11) {
 					Quests[Q_MUSHROOM]._qmsg = TEXT_MUSH11;
+					Quests[Q_MUSHROOM]._qvar2 = TEXT_MUSH11;
 					NetSendCmdQuest(true, Quests[Q_MUSHROOM]);
 					InitQTextMsg(TEXT_MUSH11);
 					return;
@@ -704,6 +713,22 @@ std::vector<Towner> Towners;
 
 std::unordered_map<_talker_id, std::string> TownerLongNames;
 
+const std::unordered_map<_talker_id, const char *> TownerShortNames = {
+	{ TOWN_SMITH, "griswold" },
+	{ TOWN_HEALER, "pepin" },
+	{ TOWN_DEADGUY, "deadguy" },
+	{ TOWN_TAVERN, "ogden" },
+	{ TOWN_STORY, "cain" },
+	{ TOWN_DRUNK, "farnham" },
+	{ TOWN_WITCH, "adria" },
+	{ TOWN_BMAID, "gillian" },
+	{ TOWN_PEGBOY, "wirt" },
+	{ TOWN_COW, "cow" },
+	{ TOWN_FARMER, "lester" },
+	{ TOWN_GIRL, "celia" },
+	{ TOWN_COWFARM, "nut" },
+};
+
 size_t GetNumTownerTypes()
 {
 	return TownerLongNames.size();
@@ -728,6 +753,147 @@ bool IsTownerPresent(_talker_id npc)
 	default:
 		return true;
 	}
+}
+
+namespace {
+
+constexpr std::pair<std::string_view, _talker_id> TownerRoles[] = {
+	{ "smith", TOWN_SMITH },
+	{ "healer", TOWN_HEALER },
+	{ "deadguy", TOWN_DEADGUY },
+	{ "tavern", TOWN_TAVERN },
+	{ "storyteller", TOWN_STORY },
+	{ "drunk", TOWN_DRUNK },
+	{ "witch", TOWN_WITCH },
+	{ "barmaid", TOWN_BMAID },
+	{ "boy", TOWN_PEGBOY },
+	{ "cow", TOWN_COW },
+	{ "farmer", TOWN_FARMER },
+	{ "girl", TOWN_GIRL },
+	{ "cowfarmer", TOWN_COWFARM },
+};
+
+} // namespace
+
+std::optional<_talker_id> ParseTownerRole(std::string_view role)
+{
+	for (const auto &[name, type] : TownerRoles) {
+		if (name == role)
+			return type;
+	}
+	return std::nullopt;
+}
+
+std::optional<std::string_view> RoleNameForShortName(std::string_view shortName)
+{
+	std::optional<_talker_id> type;
+	for (const auto &[id, name] : TownerShortNames) {
+		if (shortName == name) {
+			type = id;
+			break;
+		}
+	}
+	if (!type.has_value())
+		return std::nullopt;
+	for (const auto &[role, id] : TownerRoles) {
+		if (id == *type)
+			return role;
+	}
+	return std::nullopt;
+}
+
+namespace {
+
+std::string_view GetTownerFullNameDefault(_talker_id type)
+{
+	const auto nameIt = TownerLongNames.find(type);
+	return nameIt != TownerLongNames.end() ? _(nameIt->second.c_str()) : std::string_view {};
+}
+
+} // namespace
+
+static std::optional<size_t> TalkingTownerIndex;
+
+void SetTalkingTowner(std::optional<size_t> index)
+{
+	TalkingTownerIndex = index;
+}
+
+Towner *GetTalkingTowner(_talker_id type)
+{
+	if (TalkingTownerIndex.has_value() && *TalkingTownerIndex < Towners.size() && Towners[*TalkingTownerIndex]._ttype == type)
+		return &Towners[*TalkingTownerIndex];
+	return GetTowner(type);
+}
+
+std::string_view GetTownerShortName(_talker_id type)
+{
+	if (const Towner *towner = GetTalkingTowner(type); towner != nullptr)
+		return towner->shortName;
+	for (const TownerDataEntry &entry : TownersDataEntries) {
+		if (entry.type == type && !entry.shortName.empty())
+			return _(entry.shortName.c_str());
+	}
+	return GetTownerFullNameDefault(type);
+}
+
+std::string_view GetTownerFullName(_talker_id type)
+{
+	if (const Towner *towner = GetTalkingTowner(type); towner != nullptr && !towner->name.empty())
+		return towner->name;
+	return GetTownerFullNameDefault(type);
+}
+
+std::vector<TownerDataEntry> ResolveTownerEntries(const TownConfig *config)
+{
+	if (config == nullptr || config->npcs.empty())
+		return TownersDataEntries;
+
+	std::vector<TownerDataEntry> result;
+	result.reserve(config->npcs.size());
+	for (const TownNpc &npc : config->npcs) {
+		const std::optional<_talker_id> type = ParseTownerRole(npc.role);
+		if (!type.has_value()) {
+			LogError("Town NPC: unknown role '{}', skipping", npc.role);
+			continue;
+		}
+		const auto baseIt = std::find_if(TownersDataEntries.begin(), TownersDataEntries.end(),
+		    [&](const TownerDataEntry &e) { return e.type == *type; });
+		if (baseIt == TownersDataEntries.end()) {
+			LogError("Town NPC: no base data for role '{}', skipping", npc.role);
+			continue;
+		}
+
+		TownerDataEntry entry = *baseIt;
+		entry.position = npc.position;
+		if (npc.name.has_value()) {
+			entry.name = *npc.name;
+			// The base entry's short name belongs to the original NPC.
+			entry.shortName.clear();
+		}
+		if (npc.animPath.has_value()) {
+			entry.animPath = *npc.animPath;
+			// The base entry's frame order belongs to its own sprite.
+			entry.animOrder.clear();
+		}
+		if (npc.animFrames.has_value())
+			entry.animFrames = *npc.animFrames;
+		if (npc.animDelay.has_value())
+			entry.animDelay = *npc.animDelay;
+		if (npc.gossip.has_value()) {
+			entry.gossipTexts.clear();
+			for (const std::string &speechName : *npc.gossip) {
+				const auto speech = ParseSpeechId(speechName);
+				if (!speech.has_value()) {
+					LogError("Town NPC: unknown gossip id '{}', skipping", speechName);
+					continue;
+				}
+				entry.gossipTexts.push_back(*speech);
+			}
+		}
+		result.push_back(std::move(entry));
+	}
+	return result;
 }
 
 Towner *GetTowner(_talker_id type)
@@ -761,10 +927,14 @@ void InitTowners()
 
 	CowSprites.emplace(LoadCelSheet("towners\\animals\\cow", 128));
 
+	// Entries must outlive the towners: Towner::name may point into them.
+	ActiveTownerEntries = ResolveTownerEntries(GetCurrentTownConfig());
+
+	SetTalkingTowner(std::nullopt);
 	Towners.clear();
-	Towners.reserve(TownersDataEntries.size());
+	Towners.reserve(ActiveTownerEntries.size());
 	int16_t i = 0;
-	for (const auto &entry : TownersDataEntries) {
+	for (const auto &entry : ActiveTownerEntries) {
 		if (!IsTownerPresent(entry.type))
 			continue;
 
@@ -831,6 +1001,7 @@ void TalkToTowner(Player &player, int t)
 		return;
 	}
 
+	SetTalkingTowner(static_cast<size_t>(t));
 	towner.talk(player, towner);
 }
 
@@ -847,6 +1018,8 @@ void UpdateGirlAnimAfterQuestComplete()
 void UpdateCowFarmerAnimAfterQuestComplete()
 {
 	Towner *cowFarmer = GetTowner(TOWN_COWFARM);
+	if (cowFarmer == nullptr)
+		return;
 	auto curFrame = cowFarmer->_tAnimFrame;
 	LoadTownerAnimations(*cowFarmer, "towners\\farmer\\mfrmrn2", 15, 3);
 	cowFarmer->_tAnimFrame = std::min<uint8_t>(curFrame, cowFarmer->_tAnimLen - 1);
@@ -869,6 +1042,7 @@ bool DebugTalkToTowner(_talker_id type)
 	if (entry == nullptr)
 		return false;
 
+	SetTalkingTowner(std::nullopt);
 	SetupTownStores();
 	Player &myPlayer = *MyPlayer;
 	Towner fakeTowner;

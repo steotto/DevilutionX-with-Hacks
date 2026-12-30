@@ -10,12 +10,14 @@
 
 #include "DiabloUI/ui_flags.hpp"
 #include "cursor.h"
+#include "cursor_defs.hpp"
 #include "engine/animationinfo.h"
 #include "engine/point.hpp"
 #include "engine/surface.hpp"
 #include "levels/dun_tile.hpp"
 #include "monster.h"
 #include "tables/itemdat.h"
+#include "utils/fixed_point.hpp"
 #include "utils/is_of.hpp"
 #include "utils/string_or_view.hpp"
 
@@ -219,18 +221,18 @@ struct Item {
 	int _iMaxCharges = 0;
 	int _iDurability = 0;
 	int _iMaxDur = 0;
-	int16_t _iPLDam = 0;	// Damage Bonus
-	int16_t _iPLToHit = 0;	// To Hit Bonus
-	int16_t _iPLAC = 0;		// AC Bonus
-	int16_t _iPLStr = 0;	// Strength Bonus
-	int16_t _iPLMag = 0;	// Magic Bonus
-	int16_t _iPLDex = 0;	// Dexterity Bonus
-	int16_t _iPLVit = 0;	// Vitality Bonus
-	int16_t _iPLFR = 0;		// Fire Resistance Bonus
-	int16_t _iPLLR = 0;		// Lightning Resistance Bonus
-	int16_t _iPLMR = 0;		// Magic Resistance Bonus
-	int16_t _iPLMana = 0;	// Mana Bonus
-	int16_t _iPLHP = 0;		// Life Bonus
+	int16_t _iPLDam = 0; // Damage Bonus
+	int16_t _iPLToHit = 0; // To Hit Bonus
+	int16_t _iPLAC = 0; // AC Bonus
+	int16_t _iPLStr = 0; // Strength Bonus
+	int16_t _iPLMag = 0; // Magic Bonus
+	int16_t _iPLDex = 0; // Dexterity Bonus
+	int16_t _iPLVit = 0; // Vitality Bonus
+	int16_t _iPLFR = 0; // Fire Resistance Bonus
+	int16_t _iPLLR = 0; // Lightning Resistance Bonus
+	int16_t _iPLMR = 0; // Magic Resistance Bonus
+	Fixed10_6 _iPLMana = Fixed10_6::fromInt(0); // Mana Bonus
+	Fixed10_6 _iPLHP = Fixed10_6::fromInt(0); // Life Bonus
 	int16_t _iPLDamMod = 0;
 	int16_t _iPLGetHit = 0;
 	int16_t _iPLLight = 0;	// Light Radius Bonus
@@ -483,11 +485,11 @@ struct CornerStoneStruct {
 };
 
 /** Contains the items on ground in the current game. */
-extern Item Items[MAXITEMS + 1];
-extern uint8_t ActiveItems[MAXITEMS];
-extern uint8_t ActiveItemCount;
+extern DVL_API_FOR_TEST Item Items[MAXITEMS + 1];
+extern DVL_API_FOR_TEST uint8_t ActiveItems[MAXITEMS];
+extern DVL_API_FOR_TEST uint8_t ActiveItemCount;
 /** Contains the location of dropped items. */
-extern int8_t dItem[MAXDUNX][MAXDUNY];
+extern DVL_API_FOR_TEST int8_t dItem[MAXDUNX][MAXDUNY];
 extern bool ShowUniqueItemInfoBox;
 extern CornerStoneStruct CornerStone;
 extern DVL_API_FOR_TEST bool UniqueItemFlags[128];
@@ -585,11 +587,36 @@ bool ApplyOilToItem(Item &item, Player &player);
  */
 void UpdateHellfireFlag(Item &item, const char *identifiedItemName);
 
+/** Registers a custom floor drop animation and returns its ID. numFrames must be 1..127 (int8_t) and not exceed the sprite's frame count. */
+int RegisterCustomDropAnim(OwnedClxSpriteList sprites, int numFrames);
+
+/** Associates a custom cursor graphic ID with a custom drop animation ID. */
+void SetCustomDropAnim(int iCurs, int dropAnimId);
+
+/** Frees all custom drop animations. */
+void FreeCustomItemData();
+
+/** Registers custom inventory and drop sounds for a cursor graphic ID. */
+void SetCustomItemSounds(int iCurs, SfxID invSound, SfxID dropSound);
+
+/** Returns the default in-memory item animation index for a logical item type (see ITEMTYPES). */
+int8_t DefaultDropAnimForItemType(ItemType type);
+
+/** Returns the animation type index for an item, safe for custom cursor graphics. */
+int8_t GetItemAnimType(const Item &item);
+
+/** Returns the inventory placement sound for an item. */
+SfxID GetItemInvSnd(const Item &item);
+
+/** Returns the floor drop sound for an item. */
+SfxID GetItemDropSnd(const Item &item);
+
 /* data */
 
 extern int MaxGold;
 
-extern int8_t ItemCAnimTbl[];
+extern DVL_API_FOR_TEST int8_t ItemCAnimTbl[];
+extern DVL_API_FOR_TEST const int ItemCAnimTblSize;
 extern SfxID ItemInvSnds[];
 
 } // namespace devilution

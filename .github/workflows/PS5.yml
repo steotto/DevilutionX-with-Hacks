@@ -12,25 +12,26 @@ on:
     paths-ignore:
       - '*.md'
       - 'docs/**'
-  release:
-    types: [published]
-    paths-ignore:
-      - '*.md'
-      - 'docs/**'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to build'
+        required: true
+        type: string
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: PS5 (ps5-payload-dev)-${{ inputs.tag || github.ref }}
   cancel-in-progress: true
-
 
 jobs:
   ps5:
     runs-on: ubuntu-24.04
     steps:
     - name: Checkout
-      uses: actions/checkout@v6
+      uses: actions/checkout@v7
       with:
         fetch-depth: 0
+        ref: ${{ inputs.tag }}
 
     - name: Create Build Environment
       run: |
@@ -48,15 +49,7 @@ jobs:
 
     - name: Upload-Package
       if: ${{ !env.ACT }}
-      uses: actions/upload-artifact@v6
+      uses: actions/upload-artifact@v7
       with:
         name: devilutionx-ps5.zip
         path: build-ps5/devilutionx-ps5.zip
-
-    - name: Update Release
-      if: ${{ github.event_name == 'release' && !env.ACT }}
-      uses: svenstaro/upload-release-action@v2
-      with:
-        asset_name: devilutionx-ps5.zip
-        file: build-ps5/devilutionx-ps5.zip
-        overwrite: true

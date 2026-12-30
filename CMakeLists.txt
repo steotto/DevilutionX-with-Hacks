@@ -73,6 +73,14 @@ if(NOT VERSION_SUFFIX)
   endif()
 endif()
 
+# The iOS toolchain file reads DEPLOYMENT_TARGET when it is processed by
+# `project()`, so the default must be set before that.
+# libc++'s <format> requires the floating-point std::to_chars symbols,
+# which are only available in the iOS 16.3+ system libc++.
+if(CMAKE_TOOLCHAIN_FILE MATCHES "ios\\.toolchain\\.cmake" AND NOT DEFINED DEPLOYMENT_TARGET)
+  set(DEPLOYMENT_TARGET "16.3")
+endif()
+
 project(DevilutionX
   VERSION ${VERSION_NUM}
   LANGUAGES C CXX)
@@ -181,11 +189,11 @@ else()
   set(SUPPORTS_MPQ ON)
 endif()
 
-# By default, devilutionx.mpq is built only if smpq is installed and MPQ support is enabled.
+# By default, devilutionx.mpq and mods/hf.mpq are built only if smpq is installed and MPQ support is enabled.
 if(SUPPORTS_MPQ AND NOT UNPACKED_MPQS)
-  if(BUILD_ASSETS_MPQ OR (CPACK STREQUAL "ON" AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")))
+  if(BUILD_ASSETS_MPQ OR BUILD_MOD_MPQS OR (CPACK STREQUAL "ON" AND (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux") AND NOT SRC_DIST))
     find_program(SMPQ smpq REQUIRED)
-  elseif(NOT DEFINED BUILD_ASSETS_MPQ AND NOT SRC_DIST)
+  elseif((NOT DEFINED BUILD_ASSETS_MPQ OR NOT DEFINED BUILD_MOD_MPQS) AND NOT SRC_DIST)
     find_program(SMPQ smpq)
   endif()
   if(SMPQ)
@@ -194,8 +202,10 @@ if(SUPPORTS_MPQ AND NOT UNPACKED_MPQS)
     set(_has_smpq OFF)
   endif()
   option(BUILD_ASSETS_MPQ "If true, assets are packaged into devilutionx.mpq." ${_has_smpq})
+  option(BUILD_MOD_MPQS "If true, mods/hf assets are packaged into to hf.mpq." ${_has_smpq})
 else()
-  set(BUILD_ASSETS_MPQS OFF)
+  set(BUILD_ASSETS_MPQ OFF)
+  set(BUILD_MOD_MPQS OFF)
 endif()
 
 # === Option overrides ===
@@ -266,18 +276,32 @@ endif()
 #
 # PS4 toolchain crashes in `create-fself` when linking with these flags, so we exclude it:
 # https://github.com/PacBrew/ps4-openorbis/issues/8
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT PS4)
+# On m68k-amigaos, `--gc-sections` discards static constexpr data that is still
+# referenced (magic_enum's per-enum name tables are the visible casualty: the
+# string_views survive with correct lengths but point at collected storage, so
+# every enum name reads as garbage). Excluded here for the same reason as PS4.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT PS4 AND NOT AMIGA AND NOT PSP)
   add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-ffunction-sections;-fdata-sections>")
   if(APPLE)
     add_link_options("$<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>")
   else()
-    add_link_options("$<$<NOT:$<CONFIG:Debug>>:LINKER:--gc-sections,--as-needed>")
+    add_link_options("$<$<NOT:$<CONFIG:Debug>>:LINKER:--gc-sections>")
+    # Emscripten's linker (wasm-ld) does not support --as-needed.
+    if(NOT EMSCRIPTEN)
+      add_link_options("$<$<NOT:$<CONFIG:Debug>>:LINKER:--as-needed>")
+    endif()
   endif()
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU")
   # -fipa-pta and -fdevirtualize-at-ltrans improve performance.
   add_compile_options("$<$<NOT:$<CONFIG:Debug>>:-fipa-pta;-fdevirtualize-at-ltrans>")
+
+  # Silence "parameter passing for argument of type ... changed in GCC X.Y" notes.
+  # These only matter when linking objects built with different GCC versions.
+  # Also passed to the linker because with LTO, code generation (and thus this note) happens at link time.
+  add_compile_options(-Wno-psabi)
+  add_link_options(-Wno-psabi)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -301,7 +325,7 @@ endif()
 
 # Not a genexp because CMake doesn't support it
 # https://gitlab.kitware.com/cmake/cmake/-/issues/20546
-if(NOT DISABLE_LTO)
+if(NOT DISABLE_LTO AND NOT EMSCRIPTEN)
   # LTO if supported:
   include(CheckIPOSupported)
   check_ipo_supported(RESULT is_ipo_supported OUTPUT lto_error)
@@ -329,23 +353,29 @@ if(GPERF)
   endif()
 endif()
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 
 # On some platforms, such as DJGPP,
-# `-std=c++20` defines `__STRICT_ANSI__` which disables
-# all POSIX extensions, so we need to use `-std=gnu++20` instead.
+# `-std=c++23` defines `__STRICT_ANSI__` which disables
+# all POSIX extensions, so we need to use `-std=gnu++23` instead.
 set(CMAKE_CXX_EXTENSIONS ON)
 
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON) # for clang-tidy
 set(CMAKE_THREAD_PREFER_PTHREAD ON)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
-if(NOT TARGET_PLATFORM STREQUAL "dos")
-  find_package(Threads REQUIRED)
-endif()
+find_package(Threads REQUIRED)
 
 # Dependencies must be included after Platforms.
 include(Dependencies)
+
+# If a C++ library is linked dynamically, it will load libstdc++.so at runtime.
+# Mixing `-static-libstdc++` with a dynamic C++ dependency causes both copies
+# to initialize, which is UB and can cause crashes, e.g. in
+# `std::ios_base_library_init()`.
+if(NOT NOSOUND AND NOT DEVILUTIONX_STATIC_SDL_AUDIOLIB)
+  set(DEVILUTIONX_STATIC_CXX_STDLIB OFF)
+endif()
 
 add_subdirectory(Source)
 
@@ -356,7 +386,7 @@ elseif(TARGET_PLATFORM STREQUAL "dos")
   set(BIN_TARGET devx)
 endif()
 
-if(ANDROID)
+if(ANDROID AND NOT TERMUX)
   add_library(${BIN_TARGET} SHARED Source/main.cpp)
 elseif(UWP_LIB)
   set(BIN_TARGET libdevilutionx)
@@ -369,7 +399,7 @@ else()
     Packaging/windows/devilutionx.rc
     Packaging/apple/LaunchScreen.storyboard)
 
-    if(CMAKE_STRIP AND NOT DEVILUTIONX_DISABLE_STRIP)
+    if(CMAKE_STRIP AND NOT DEVILUTIONX_DISABLE_STRIP AND NOT EMSCRIPTEN)
       add_custom_command(
         TARGET ${BIN_TARGET} POST_BUILD
         COMMAND $<$<OR:$<CONFIG:Release>,$<CONFIG:MinSizeRel>>:${CMAKE_STRIP}>
@@ -398,7 +428,19 @@ include(Assets)
 include(Mods)
 
 if(EMSCRIPTEN)
-  target_link_options(${BIN_TARGET} PRIVATE --preload-file assets)
+  target_link_options(${BIN_TARGET} PRIVATE
+    "SHELL:--preload-file assets"
+    "SHELL:--preload-file mods"
+    -sFORCE_FILESYSTEM=1
+    -sALLOW_MEMORY_GROWTH=1
+    -sASYNCIFY
+    -lidbfs.js
+    --shell-file ${CMAKE_CURRENT_SOURCE_DIR}/Packaging/emscripten/index.html
+  )
+
+  add_dependencies(${BIN_TARGET} hellfire_copied_assets)
+  # Add JavaScript to load MPQ files from the server directory at runtime
+  target_link_options(${BIN_TARGET} PRIVATE --pre-js ${CMAKE_CURRENT_SOURCE_DIR}/Packaging/emscripten/emscripten_pre.js)
 endif()
 
 if(NOT USE_SDL1 AND NOT UWP_LIB)
@@ -424,10 +466,14 @@ if(APPLE)
   if(IOS)
     set(MACOSX_BUNDLE_REQUIRED_PLATFORM IPhoneOS)
     set_target_properties(${BIN_TARGET} PROPERTIES XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "1,2")
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "9.0")
+    # libc++'s <format> requires the floating-point std::to_chars symbols,
+    # which are only available in the iOS 16.3+ system libc++.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "16.3")
   elseif(DARWIN_MAJOR_VERSION GREATER_EQUAL 17)
     set(MACOSX_BUNDLE_REQUIRED_PLATFORM Carbon)
-    set(CMAKE_OSX_DEPLOYMENT_TARGET "10.13.0")
+    # libc++'s <format> requires the floating-point std::to_chars symbols,
+    # which are only available in the macOS 13.3+ system libc++.
+    set(CMAKE_OSX_DEPLOYMENT_TARGET "13.3")
   endif()
   if(DARWIN_MAJOR_VERSION VERSION_LESS 9)
     # Finder on OSX Tiger can only handle icns files with up to 128x128 icons.
@@ -443,9 +489,23 @@ if(APPLE)
   install (TARGETS ${BIN_TARGET} DESTINATION ./)
 
   if(MACOSX_STANDALONE_APP_BUNDLE)
+      # sdl2-compat (what Homebrew now installs as "sdl2") loads SDL3 with dlopen() at runtime,
+      # so fixup_bundle can't see it. Put SDL3 next to SDL2 in the bundle, which is the first
+      # place sdl2-compat looks for it. sdl2-compat versions start at 2.32.50.
+      if(NOT USE_SDL1 AND NOT USE_SDL3 AND SDL2_VERSION VERSION_GREATER_EQUAL 2.32.50)
+        find_package(SDL3 REQUIRED CONFIG COMPONENTS SDL3-shared)
+        set(_bundle_sdl3 "${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app/Contents/Frameworks/libSDL3.dylib")
+        install(CODE "
+          file(MAKE_DIRECTORY \"${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app/Contents/Frameworks\")
+          file(COPY_FILE \"$<TARGET_FILE:SDL3::SDL3-shared>\" \"${_bundle_sdl3}\")
+          "
+          COMPONENT Runtime)
+      endif()
       install(CODE "
         include(BundleUtilities)
-        fixup_bundle(${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app \"\" \"\")
+        fixup_bundle(${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app \"${_bundle_sdl3}\" \"\")
+        # fixup_bundle invalidates any existing code signature, so re-sign.
+        execute_process(COMMAND codesign --force --deep --sign - ${CMAKE_BINARY_DIR}/${MACOSX_BUNDLE_BUNDLE_NAME}.app)
         "
         COMPONENT Runtime)
   endif()
@@ -460,6 +520,30 @@ if(APPLE)
   set(CPACK On)
 endif()
 
+if(PSP)
+  if(CMAKE_BUILD_TYPE STREQUAL "RelWithDebInfo")
+    if(NOT CMAKE_STRIP)
+      message(FATAL_ERROR "PSP RelWithDebInfo packaging requires a target strip tool")
+    endif()
+    # Keep an unstripped ELF for symbolication, but do not embed its debug
+    # sections in the EBOOT used on a memory-constrained PSP.
+    add_custom_command(
+      TARGET ${BIN_TARGET} POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E copy
+        $<TARGET_FILE:${BIN_TARGET}>
+        "${CMAKE_CURRENT_BINARY_DIR}/devilutionx-debug.elf"
+      COMMAND ${CMAKE_STRIP} --strip-debug $<TARGET_FILE:${BIN_TARGET}>
+      VERBATIM)
+  endif()
+  create_pbp_file(
+    TARGET ${BIN_TARGET}
+    ICON_PATH "${PROJECT_SOURCE_DIR}/Packaging/psp/icon.png"
+    BACKGROUND_PATH "${PROJECT_SOURCE_DIR}/Packaging/psp/background.png"
+    PREVIEW_PATH NULL
+    TITLE ${PROJECT_NAME}
+  )
+endif()
+
 if(NINTENDO_SWITCH)
   nx_generate_nacp (${BIN_TARGET}.nacp
     NAME    "DevilutionX"
@@ -467,15 +551,19 @@ if(NINTENDO_SWITCH)
     VERSION "${PROJECT_VERSION}"
   )
 
-  file(MAKE_DIRECTORY "${DEVILUTIONX_ASSETS_OUTPUT_DIRECTORY}")
+  set(SWITCH_ROMFS_DIRECTORY "${CMAKE_BINARY_DIR}/romfs")
+  file(MAKE_DIRECTORY "${SWITCH_ROMFS_DIRECTORY}")
   nx_create_nro(${BIN_TARGET}
     NACP  ${BIN_TARGET}.nacp
     ICON  "${PROJECT_SOURCE_DIR}/Packaging/switch/icon.jpg"
-    ROMFS ${DEVILUTIONX_ASSETS_OUTPUT_DIRECTORY}
+    ROMFS ${SWITCH_ROMFS_DIRECTORY}
   )
 endif()
 
 if(VITA)
+  # Work around https://github.com/vitasdk/vita-toolchain/issues/303
+  target_link_options(${BIN_TARGET} PRIVATE "-Wl,--defsym=__sce_headroom=0x10000")
+
   set(VITA_APP_NAME "devilutionX")
   set(VITA_TITLEID  "DVLX00001")
   set(VITA_VERSION  "01.00")
@@ -488,6 +576,7 @@ if(VITA)
       NAME ${VITA_APP_NAME}
       FILE Packaging/vita/sce_sys sce_sys
       FILE ${DEVILUTIONX_MPQ} devilutionx.mpq
+      FILE ${HELLFIRE_MPQ} mods/hf.mpq
     )
   else()
     vita_create_vpk(devilutionx.vpk ${VITA_TITLEID} devilutionx.self
@@ -505,9 +594,25 @@ if(PS4)
   add_custom_command(
     TARGET devilutionx_mpq POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy ${DEVILUTIONX_MPQ} "${PROJECT_SOURCE_DIR}/Packaging/ps4/")
+  add_custom_command(
+    TARGET hellfire_mpq POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${PROJECT_SOURCE_DIR}/Packaging/ps4/mods"
+    COMMAND ${CMAKE_COMMAND} -E copy ${HELLFIRE_MPQ} "${PROJECT_SOURCE_DIR}/Packaging/ps4/mods/")
   add_self(${BIN_TARGET})
   add_pkg(${BIN_TARGET} "${PROJECT_SOURCE_DIR}/Packaging/ps4"
     "DVLX00001" "DevilutionX" "${PROJECT_VERSION}")
+endif()
+
+if(NINTENDO_WII)
+	target_link_libraries(${BIN_TARGET} PUBLIC aesnd wiikeyboard fat)
+	ogc_create_dol(${BIN_TARGET})
+	string(TIMESTAMP WII_DATE "%Y%m%d000000")
+	configure_file(Packaging/wii/meta.xml.in Packaging/wii/meta.xml @ONLY)
+	install(FILES ${CMAKE_CURRENT_BINARY_DIR}/devilutionx.dol
+		RENAME boot.dol
+		DESTINATION devilutionx COMPONENT wii)
+	install(FILES Packaging/wii/icon.png
+		DESTINATION devilutionx COMPONENT wii)
 endif()
 
 if(NINTENDO_3DS)
@@ -593,6 +698,9 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
     install(FILES "${DEVILUTIONX_MPQ}"
       DESTINATION "."
     )
+    install(FILES "${HELLFIRE_MPQ}"
+      DESTINATION "mods"
+    )
 
     foreach(_SDL2_WIN32_DLL_PATH ${SDL2_WIN32_ALL_DLLS} ${WIN32_INSTALL_DLLS})
       install(FILES "${_SDL2_WIN32_DLL_PATH}"
@@ -621,7 +729,13 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
   elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     string(TOLOWER ${PROJECT_NAME} project_name)
     set(CPACK_PACKAGE_NAME ${project_name})
+    set(CPACK_PACKAGE_VENDOR "DevilutionX contributors")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Open-source Diablo and Hellfire engine")
+    set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/diasurgical/DevilutionX")
     set(CPACK_GENERATOR "7Z")
+    set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
+    set(CPACK_PROJECT_CONFIG_FILE "${CMAKE_BINARY_DIR}/CPackProjectConfig.cmake")
+    configure_file("${PROJECT_SOURCE_DIR}/CMake/CPackProjectConfig.cmake.in" "${CPACK_PROJECT_CONFIG_FILE}" @ONLY)
     # Common *nix files
     set(CPACK_STRIP_FILES TRUE)
     install(TARGETS ${BIN_TARGET} DESTINATION bin)
@@ -648,6 +762,9 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
     install(FILES "${DEVILUTIONX_MPQ}"
       DESTINATION "share/diasurgical/${project_name}"
     )
+    install(FILES "${HELLFIRE_MPQ}"
+      DESTINATION "share/diasurgical/${project_name}/mods"
+    )
     install(FILES "${PROJECT_SOURCE_DIR}/Packaging/resources/icon_flat.png"
       DESTINATION "share/icons/hicolor/512x512/apps"
       RENAME "${project_name}.png"
@@ -661,7 +778,18 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
       RENAME "${project_name}.metainfo.xml"
     )
     if(DISCORD_SHARED_LIB)
-      install(FILES "${DISCORD_SHARED_LIB}" DESTINATION "lib")
+      include(CPackComponent)
+      cpack_add_component(DISCORD_SHARED_LIB HIDDEN)
+      cpack_add_component(DISCORD_SHARED_LIB64 HIDDEN DISABLED)
+
+      install(FILES "${DISCORD_SHARED_LIB}"
+        DESTINATION "lib"
+        COMPONENT DISCORD_SHARED_LIB)
+
+      install(FILES "${DISCORD_SHARED_LIB}"
+        DESTINATION "lib64"
+        COMPONENT DISCORD_SHARED_LIB64
+        EXCLUDE_FROM_ALL)
     endif()
 
     # -G DEB
@@ -675,10 +803,26 @@ if(CPACK AND (APPLE OR BUILD_ASSETS_MPQ OR SRC_DIST))
 
     # -G RPM
     set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+    set(CPACK_RPM_PACKAGE_SUMMARY "Open-source implementation of the Diablo and Hellfire game engine")
+    if(DISCORD_INTEGRATION)
+      set(CPACK_RPM_PACKAGE_LICENSE "LicenseRef-Sustainable-Use AND LicenseRef-Discord-Game-SDK")
+      set(_rpm_package_discord_notice " Discord Game SDK terms also apply.")
+    else()
+      set(CPACK_RPM_PACKAGE_LICENSE "LicenseRef-Sustainable-Use")
+      set(_rpm_package_discord_notice "")
+    endif()
+    set(CPACK_RPM_PACKAGE_DESCRIPTION
+      "DevilutionX is an open-source implementation of the Diablo and Hellfire game engine. The project is licensed under the Sustainable Use License, which restricts use and distribution to non-commercial purposes.${_rpm_package_discord_notice} Original commercial game data is not included."
+    )
+    set(CPACK_RPM_PACKAGE_GROUP "Amusements/Games")
+    set(CPACK_RPM_PACKAGE_URL "https://github.com/diasurgical/DevilutionX")
+    set(CPACK_RPM_PACKAGE_RELEASE 1)
+    set(CPACK_RPM_PACKAGE_RELEASE_DIST ON)
 
     find_program(RPMBUILD rpmbuild)
     if(RPMBUILD)
       list(APPEND CPACK_GENERATOR "RPM")
+      set(CPACK_RPM_COMPONENT_INSTALL ON)
     endif()
     find_program(DPKG dpkg)
     if(DPKG)

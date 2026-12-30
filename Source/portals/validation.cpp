@@ -19,9 +19,10 @@ namespace {
 
 dungeon_type GetQuestLevelType(_setlevels questLevel)
 {
-	for (const Quest &quest : Quests) {
-		if (quest._qslvl == questLevel)
-			return quest._qlvltype;
+	// Deltas are imported before InitQuests() is called, so `Quests` can't be used here
+	for (const QuestData &questData : QuestsData) {
+		if (questData._qslvl == questLevel)
+			return questData._qlvlt;
 	}
 	return DTYPE_NONE;
 }
@@ -38,7 +39,7 @@ bool IsPortalDeltaValid(WorldTilePosition location, uint8_t level, uint8_t ltype
 {
 	if (!InDungeonBounds(location))
 		return false;
-	const dungeon_type levelType = static_cast<dungeon_type>(ltype);
+	const auto levelType = static_cast<dungeon_type>(ltype);
 	if (levelType == DTYPE_NONE)
 		return false;
 	if (isOnSetLevel)

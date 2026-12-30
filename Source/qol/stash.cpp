@@ -10,8 +10,6 @@
 #include <SDL.h>
 #endif
 
-#include <fmt/format.h>
-
 #include "DiabloUI/text_input.hpp"
 #include "control/control.hpp"
 #include "controls/plrctrls.h"
@@ -156,7 +154,7 @@ void CheckStashPaste(Point cursorPosition)
 		return; // Found a second item
 	}
 
-	PlaySFX(ItemInvSnds[ItemCAnimTbl[player.HoldItem._iCurs]]);
+	PlaySFX(GetItemInvSnd(player.HoldItem));
 
 	// Need to set the item anchor position to the bottom left so drawing code functions correctly.
 	player.HoldItem.position = firstSlot + Displacement { 0, itemSize.height - 1 };
@@ -236,7 +234,7 @@ void CheckStashCut(Point cursorPosition, bool automaticMove)
 		CalcPlrInv(player, true);
 		holdItem._iStatFlag = player.CanUseItem(holdItem);
 		if (automaticallyEquipped) {
-			PlaySFX(ItemInvSnds[ItemCAnimTbl[holdItem._iCurs]]);
+			PlaySFX(GetItemInvSnd(holdItem));
 		} else if (!automaticMove || automaticallyMoved) {
 			PlaySFX(SfxID::GrabItem);
 		}
@@ -303,7 +301,7 @@ void TransferItemToInventory(Player &player, uint16_t itemId)
 		return;
 	}
 
-	PlaySFX(ItemInvSnds[ItemCAnimTbl[item._iCurs]]);
+	PlaySFX(GetItemInvSnd(item));
 
 	Stash.RemoveStashItem(itemId);
 }
@@ -506,7 +504,7 @@ bool UseStashItem(uint16_t c)
 	if (item->_iMiscId == IMISC_BOOK)
 		PlaySFX(SfxID::ReadBook);
 	else
-		PlaySFX(ItemInvSnds[ItemCAnimTbl[item->_iCurs]]);
+		PlaySFX(GetItemInvSnd(*item));
 
 	UseItem(*MyPlayer, item->_iMiscId, item->_iSpell, -1);
 
@@ -524,6 +522,9 @@ bool UseStashItem(uint16_t c)
 
 void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 {
+	// Removing an item can change the index of other items, don't let further actions use the old one before the next cursor update
+	pcursstashitem = StashStruct::EmptyCell;
+
 	// Iterate through stashGrid and remove every reference to item
 	for (auto &row : Stash.GetCurrentGrid()) {
 		for (StashStruct::StashCell &itemId : row) {
@@ -538,7 +539,7 @@ void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 	}
 
 	// If the item at the end of stash array isn't the one we removed, we need to swap its position in the array with the removed item
-	const StashStruct::StashCell lastItemIndex = static_cast<StashStruct::StashCell>(stashList.size() - 1);
+	const auto lastItemIndex = static_cast<StashStruct::StashCell>(stashList.size() - 1);
 	if (lastItemIndex != iv) {
 		stashList[iv] = stashList[lastItemIndex];
 
@@ -559,6 +560,7 @@ void StashStruct::RemoveStashItem(StashStruct::StashCell iv)
 void StashStruct::SetPage(unsigned newPage)
 {
 	page = std::min(newPage, LastStashPage);
+	pcursstashitem = StashStruct::EmptyCell;
 	dirty = true;
 }
 
@@ -569,6 +571,7 @@ void StashStruct::NextPage(unsigned offset)
 	} else {
 		page = LastStashPage;
 	}
+	pcursstashitem = StashStruct::EmptyCell;
 	dirty = true;
 }
 
@@ -579,6 +582,7 @@ void StashStruct::PreviousPage(unsigned offset)
 	} else {
 		page = LastStashPage;
 	}
+	pcursstashitem = StashStruct::EmptyCell;
 	dirty = true;
 }
 
@@ -686,7 +690,7 @@ bool HandleGoldWithdrawTextInputEvent(const SDL_Event &event)
 	return HandleNumberInputEvent(event, *GoldWithdrawInputState);
 }
 
-bool AutoPlaceItemInStash(Player &player, const Item &item, bool persistItem)
+bool AutoPlaceItemInStash(const Item &item, bool persistItem)
 {
 	if (!IsItemAllowedInStash(item))
 		return false;
@@ -724,7 +728,7 @@ bool AutoPlaceItemInStash(Player &player, const Item &item, bool persistItem)
 				continue;
 			if (persistItem) {
 				Stash.stashList.push_back(item);
-				const uint16_t stashIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
+				const auto stashIndex = static_cast<uint16_t>(Stash.stashList.size() - 1);
 				Stash.stashList[stashIndex].position = stashPosition + Displacement { 0, itemSize.height - 1 };
 				AddItemToStashGrid(pageIndex, stashPosition, stashIndex, itemSize);
 				Stash.dirty = true;

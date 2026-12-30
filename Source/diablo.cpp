@@ -3,23 +3,26 @@
  *
  * Implementation of the main game initialization functions.
  */
+#include <algorithm>
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <string_view>
+#include <utility>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_init.h>
 #include <SDL3/SDL_keycode.h>
+#include <SDL3/SDL_timer.h>
 #else
 #include <SDL.h>
+#include <SDL_timer.h>
 
 #ifdef USE_SDL1
 #include "utils/sdl2_to_1_2_backports.h"
 #endif
 #endif
-
-#include <fmt/format.h>
 
 #include <config.h>
 
@@ -28,6 +31,7 @@
 #include "automap.h"
 #include "capture.h"
 #include "control/control.hpp"
+#include "control/control_text_prompt.hpp"
 #include "cursor.h"
 #include "dead.h"
 #ifdef _DEBUG
@@ -69,13 +73,16 @@
 #include "levels/setmaps.h"
 #include "levels/themes.h"
 #include "levels/town.h"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "loadsave.h"
+#include "lua/lua_event.hpp"
 #include "lua/lua_global.hpp"
 #include "menu.h"
 #include "minitext.h"
 #include "missiles.h"
+#include "mods/mod_identity.h"
 #include "movie.h"
 #include "multi.h"
 #include "nthread.h"
@@ -84,6 +91,7 @@
 #include "panels/console.hpp"
 #include "panels/info_box.hpp"
 #include "panels/partypanel.hpp"
+#include "panels/quest_log.hpp"
 #include "panels/spell_book.hpp"
 #include "panels/spell_list.hpp"
 #include "pfile.h"
@@ -93,6 +101,7 @@
 #include "qol/itemlabels.h"
 #include "qol/monhealthbar.h"
 #include "qol/stash.h"
+#include "qol/visual_store.h"
 #include "qol/xpbar.h"
 #include "quick_messages.hpp"
 #include "restrict.h"
@@ -101,12 +110,15 @@
 #include "storm/storm_svid.h"
 #include "tables/monstdat.h"
 #include "tables/playerdat.hpp"
+#include "tables/shrinedat.hpp"
 #include "towners.h"
 #include "track.h"
 #include "utils/console.h"
 #include "utils/display.h"
+#include "utils/format.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
+#include "utils/log.hpp"
 #include "utils/parse_int.hpp"
 #include "utils/paths.h"
 #include "utils/screen_reader.hpp"
@@ -114,11 +126,16 @@
 #include "utils/sdl_thread.h"
 #include "utils/status_macros.hpp"
 #include "utils/str_cat.hpp"
+#include "utils/ui_fwd.h"
 #include "utils/utf8.hpp"
 
 #ifndef USE_SDL1
 #include "controls/touch/gamepad.h"
 #include "controls/touch/renderers.h"
+#endif
+
+#ifdef __ANDROID__
+#include "platform/android/android.hpp"
 #endif
 
 #ifdef __vita__
@@ -131,8 +148,6 @@
 
 namespace devilution {
 
-uint32_t DungeonSeeds[NUMLEVELS];
-std::optional<uint32_t> LevelSeeds[NUMLEVELS];
 Point MousePosition;
 bool gbRunGameResult;
 bool ReturnToMainMenu;
@@ -164,6 +179,9 @@ namespace {
 
 char gszVersionNumber[64] = "internal version unknown";
 
+constexpr int GameSpeedStep = 5;
+std::optional<decltype(SDL_GetTicks())> GameSpeedChangedAt;
+
 bool gbGameLoopStartup;
 bool forceSpawn;
 bool forceDiablo;
@@ -177,6 +195,7 @@ bool was_ui_init = false;
 
 void StartGame(interface_mode uMsg)
 {
+	GameSpeedChangedAt.reset();
 	CalcViewportGeometry();
 	cineflag = false;
 	InitCursor();
@@ -252,6 +271,7 @@ void LeftMouseCmd(bool bShift)
 	if (leveltype == DTYPE_TOWN) {
 		CloseGoldWithdraw();
 		CloseStash();
+		CloseVisualStore();
 		if (pcursitem != -1 && pcurs == CURSOR_HAND)
 			NetSendCmdLocParam1(true, invflag ? CMD_GOTOGETITEM : CMD_GOTOAGETITEM, cursPosition, pcursitem);
 		if (pcursmonst != -1)
@@ -384,6 +404,13 @@ void LeftMouseDown(uint16_t modState)
 				if (!IsWithdrawGoldOpen)
 					CheckStashItem(MousePosition, isShiftHeld, isCtrlHeld);
 				CheckStashButtonPress(MousePosition);
+			} else if (IsVisualStoreOpen && GetLeftPanel().contains(MousePosition)) {
+				if (!MyPlayer->HoldItem.isEmpty()) {
+					CheckVisualStorePaste(MousePosition);
+				} else {
+					CheckVisualStoreItem(MousePosition, isCtrlHeld, isShiftHeld);
+				}
+				CheckVisualStoreButtonPress(MousePosition);
 			} else if (SpellbookFlag && GetRightPanel().contains(MousePosition)) {
 				CheckSBook();
 			} else if (!MyPlayer->HoldItem.isEmpty()) {
@@ -418,6 +445,7 @@ void LeftMouseUp(uint16_t modState)
 	if (MainPanelButtonDown)
 		CheckMainPanelButtonUp();
 	CheckStashButtonRelease(MousePosition);
+	CheckVisualStoreButtonRelease(MousePosition);
 	if (CharPanelButtonActive) {
 		const bool isShiftHeld = (modState & SDL_KMOD_SHIFT) != 0;
 		ReleaseChrBtns(isShiftHeld);
@@ -521,10 +549,13 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 		}
 		KeymapperPress(vkey);
 		if (vkey == SDLK_RETURN || vkey == SDLK_KP_ENTER) {
+#if HAS_KBCTRL == 0
 			if ((modState & SDL_KMOD_ALT) != 0) {
 				options.Graphics.fullscreen.SetValue(!IsFullScreen());
 				if (!demo::IsRunning()) SaveOptions();
-			} else {
+			} else
+#endif
+			{
 				TypeChatMessage();
 			}
 		}
@@ -549,6 +580,10 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 		WithdrawGoldKeyPress(vkey);
 		return;
 	}
+	if (IsTextPromptOpen()) { // Lua mod support
+		TextPromptKeyPress(vkey);
+		return;
+	}
 
 	if (sgnTimeoutCurs != CURSOR_NONE) {
 		return;
@@ -557,10 +592,12 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 	KeymapperPress(vkey);
 
 	if (PauseMode == 2) {
+#if HAS_KBCTRL == 0
 		if ((vkey == SDLK_RETURN || vkey == SDLK_KP_ENTER) && (modState & SDL_KMOD_ALT) != 0) {
 			options.Graphics.fullscreen.SetValue(!IsFullScreen());
 			if (!demo::IsRunning()) SaveOptions();
 		}
+#endif
 		return;
 	}
 
@@ -596,8 +633,10 @@ void PressKey(SDL_Keycode vkey, uint16_t modState)
 	case SDLK_RETURN:
 	case SDLK_KP_ENTER:
 		if ((modState & SDL_KMOD_ALT) != 0) {
+#if HAS_KBCTRL == 0
 			options.Graphics.fullscreen.SetValue(!IsFullScreen());
 			if (!demo::IsRunning()) SaveOptions();
+#endif
 		} else if (IsPlayerInStore()) {
 			StoreEnter();
 		} else if (QuestLogIsOpen) {
@@ -765,6 +804,9 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 	if (IsWithdrawGoldOpen && HandleGoldWithdrawTextInputEvent(event)) {
 		return;
 	}
+	if (IsTextPromptOpen() && HandleTextPromptTextInputEvent(event)) { // Lua mod support
+		return;
+	}
 
 	switch (event.type) {
 	case SDL_EVENT_KEY_DOWN:
@@ -834,12 +876,16 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 #endif
 	default:
 		if (IsCustomEvent(event.type)) {
+			const interface_mode mode = GetCustomEvent(event);
+			uint8_t destinationTownId = TristramTownId;
+			if (mode == WM_DIABTOWNSWITCH)
+				destinationTownId = static_cast<uint8_t>(reinterpret_cast<uintptr_t>(event.user.data1));
 			if (gbIsMultiplayer)
 				pfile_write_hero();
 			nthread_ignore_mutex(true);
 			PaletteFadeOut(8);
 			sound_stop();
-			ShowProgress(GetCustomEvent(event));
+			ShowProgress(mode, destinationTownId);
 
 			PrepareForFadeIn();
 			LoadPWaterPalette();
@@ -857,6 +903,9 @@ void GameEventHandler(const SDL_Event &event, uint16_t modState)
 void RunGameLoop(interface_mode uMsg)
 {
 	demo::NotifyGameLoopStart();
+
+	// Forget about failures from a previous game.
+	pfile_consume_save_failure();
 
 	nthread_ignore_mutex(true);
 	StartGame(uMsg);
@@ -876,7 +925,7 @@ void RunGameLoop(interface_mode uMsg)
 	nthread_ignore_mutex(false);
 
 	discord_manager::StartGame();
-	LuaEvent("GameStart");
+	lua::GameStart();
 #ifdef GPERF_HEAP_FIRST_GAME_ITERATION
 	unsigned run_game_iteration = 0;
 #endif
@@ -890,6 +939,10 @@ void RunGameLoop(interface_mode uMsg)
 				RunInConsole(cmd);
 			}
 			DebugCmdsFromCommandLine.clear();
+		}
+#else
+		if (gbIsMultiplayer && IsAssetIntegrityViolated) {
+			app_fatal(_("Cannot play Multiplayer with overridden *.lua, *.tsv, or *.sol assets."));
 		}
 #endif
 
@@ -905,6 +958,9 @@ void RunGameLoop(interface_mode uMsg)
 		}
 		if (!gbRunGame)
 			break;
+
+		if (pfile_consume_save_failure())
+			InitDiabloMsg(EMSG_SAVE_FAILED);
 
 		bool drawGame = true;
 		bool processInput = true;
@@ -926,6 +982,7 @@ void RunGameLoop(interface_mode uMsg)
 		}
 
 		ProcessGameMessagePackets();
+		this_sdl_thread::yield();
 		if (game_loop(gbGameLoopStartup))
 			diablo_color_cyc_logic();
 		gbGameLoopStartup = false;
@@ -939,9 +996,11 @@ void RunGameLoop(interface_mode uMsg)
 
 	demo::NotifyGameLoopEnd();
 
+	bool saved = true;
 	if (gbIsMultiplayer) {
-		pfile_write_hero(/*writeGameData=*/false);
-		sfile_write_stash();
+		const bool heroSaved = pfile_write_hero(/*writeGameData=*/false);
+		const bool stashSaved = sfile_write_stash();
+		saved = heroSaved && stashSaved;
 	}
 
 	PaletteFadeOut(8);
@@ -952,6 +1011,9 @@ void RunGameLoop(interface_mode uMsg)
 	previousHandler = SetEventHandler(previousHandler);
 	assert(HeadlessMode || previousHandler == GameEventHandler);
 	FreeGame();
+
+	if (!saved && !HeadlessMode)
+		UiErrorOkDialog(PROJECT_NAME, _("Unable to save the game."));
 
 	if (cineflag) {
 		cineflag = false;
@@ -979,7 +1041,7 @@ void PrintHelpOption(std::string_view flags, std::string_view description)
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 FILE *SdlLogFile = nullptr;
 
-extern "C" void SdlLogToFile(void *userdata, int category, SDL_LogPriority priority, const char *message)
+extern "C" void SdlLogToFile(void *userdata, int /*category*/, SDL_LogPriority priority, const char *message)
 {
 	FILE *file = reinterpret_cast<FILE *>(userdata);
 	static const char *const LogPriorityPrefixes[SDL_LOG_PRIORITY_COUNT] = {
@@ -1261,7 +1323,8 @@ void DiabloInit()
 	for (size_t i = 0; i < QuickMessages.size(); i++) {
 		auto &messages = GetOptions().Chat.szHotKeyMsgs[i];
 		if (messages.empty()) {
-			messages.emplace_back(_(QuickMessages[i].message));
+			const bool useHellfireMessage = gbIsHellfire && i < QuickMessagesHellfire.size();
+			messages.emplace_back(_(useHellfireMessage ? QuickMessagesHellfire[i] : QuickMessages[i].message));
 		}
 	}
 
@@ -1294,8 +1357,6 @@ void DiabloInit()
 
 	// Always available.
 	LoadSmallSelectionSpinner();
-
-	CheckArchivesUpToDate();
 }
 
 void DiabloSplash()
@@ -1332,6 +1393,13 @@ void DiabloDeinit()
 
 	if (gbSndInited)
 		effects_cleanup_sfx();
+#ifdef __ANDROID__
+	// Only save and disconnect, then end the process. Shutting down audio, video and SDL waits for
+	// other threads, if that hangs the user is left with a black window that can't be relaunched.
+	if (was_archives_init)
+		init_cleanup();
+	QuitAndroidApp();
+#endif
 	snd_deinit();
 	if (was_ui_init)
 		UiDestroy();
@@ -1344,12 +1412,12 @@ void DiabloDeinit()
 		SDL_Quit();
 }
 
-tl::expected<void, std::string> LoadLvlGFX()
+std::expected<void, std::string> LoadLvlGFX()
 {
 	assert(pDungeonCels == nullptr);
 	constexpr int SpecialCelWidth = 64;
 
-	const auto loadAll = [](const char *cel, const char *til, const char *special) -> tl::expected<void, std::string> {
+	const auto loadAll = [](const char *cel, const char *til, const char *special) -> std::expected<void, std::string> {
 		ASSIGN_OR_RETURN(pDungeonCels, LoadFileInMemWithStatus(cel));
 		ASSIGN_OR_RETURN(pMegaTiles, LoadFileInMemWithStatus<MegaTile>(til));
 		ASSIGN_OR_RETURN(pSpecialCels, LoadCelWithStatus(special, SpecialCelWidth));
@@ -1358,19 +1426,17 @@ tl::expected<void, std::string> LoadLvlGFX()
 
 	switch (leveltype) {
 	case DTYPE_TOWN: {
-		auto cel = LoadFileInMemWithStatus("nlevels\\towndata\\town.cel");
-		if (!cel.has_value()) {
-			ASSIGN_OR_RETURN(pDungeonCels, LoadFileInMemWithStatus("levels\\towndata\\town.cel"));
-		} else {
-			pDungeonCels = std::move(*cel);
-		}
-		auto til = LoadFileInMemWithStatus<MegaTile>("nlevels\\towndata\\town.til");
-		if (!til.has_value()) {
-			ASSIGN_OR_RETURN(pMegaTiles, LoadFileInMemWithStatus<MegaTile>("levels\\towndata\\town.til"));
-		} else {
-			pMegaTiles = std::move(*til);
-		}
-		ASSIGN_OR_RETURN(pSpecialCels, LoadCelWithStatus("levels\\towndata\\towns", SpecialCelWidth));
+		const TownAssets &active = GetActiveTownConfigForTileLoad().assets;
+		const TownAssets &tristram = GetTownRegistry().GetTown(TristramTownId).assets;
+		LogVerbose("LoadLvlGFX (town): cel {} | til {} | special {} | pal {}",
+		    active.dungeonCelPath, active.megaTilePath, active.specialCelsPath, active.palettePath);
+
+		ASSIGN_OR_RETURN(pDungeonCels, LoadTownAssetWithFallback(active.dungeonCelPath, tristram.dungeonCelPath.c_str(), TownAssets::RetailDungeonCel, [](const char *p) { return LoadFileInMemWithStatus(p); }));
+
+		ASSIGN_OR_RETURN(pMegaTiles, LoadTownAssetWithFallback(active.megaTilePath, tristram.megaTilePath.c_str(), TownAssets::RetailMegaTile, [](const char *p) { return LoadFileInMemWithStatus<MegaTile>(p); }));
+
+		ASSIGN_OR_RETURN(pSpecialCels, LoadTownAssetWithFallback(active.specialCelsPath, tristram.specialCelsPath.c_str(), nullptr, [](const char *p) { return LoadCelWithStatus(p, SpecialCelWidth); }));
+
 		return {};
 	}
 	case DTYPE_CATHEDRAL:
@@ -1404,11 +1470,11 @@ tl::expected<void, std::string> LoadLvlGFX()
 		    "nlevels\\l5data\\l5.til",
 		    "nlevels\\l5data\\l5s");
 	default:
-		return tl::make_unexpected("LoadLvlGFX");
+		return std::unexpected("LoadLvlGFX");
 	}
 }
 
-tl::expected<void, std::string> LoadAllGFX()
+std::expected<void, std::string> LoadAllGFX()
 {
 	IncProgress();
 #if !defined(USE_SDL1) && !defined(__vita__)
@@ -1567,21 +1633,21 @@ void TimeoutCursor(bool bTimeout)
 			for (uint8_t i = 0; i < Players.size(); i++) {
 				bool isConnected = (player_state[i] & PS_CONNECTED) != 0;
 				bool isActive = (player_state[i] & PS_ACTIVE) != 0;
-				if (!(isConnected && !isActive)) continue;
+				if (!isConnected || isActive) continue;
 
 				DvlNetLatencies latencies = DvlNet_GetLatencies(i);
 
-				std::string ping = fmt::format(
-				    fmt::runtime(_(/* TRANSLATORS: {:s} means: Character Name */ "Player {:s} is timing out!")),
+				std::string ping = FormatRuntime(
+				    _(/* TRANSLATORS: {:s} means: Character Name */ "Player {:s} is timing out!"),
 				    Players[i].name());
 
-				StrAppend(ping, "\n  ", fmt::format(fmt::runtime(_(/* TRANSLATORS: Network connectivity statistics */ "Echo latency: {:d} ms")), latencies.echoLatency));
+				StrAppend(ping, "\n  ", FormatRuntime(_(/* TRANSLATORS: Network connectivity statistics */ "Echo latency: {:d} ms"), latencies.echoLatency));
 
 				if (latencies.providerLatency) {
 					if (latencies.isRelayed && *latencies.isRelayed) {
-						StrAppend(ping, "\n  ", fmt::format(fmt::runtime(_(/* TRANSLATORS: Network connectivity statistics */ "Provider latency: {:d} ms (Relayed)")), *latencies.providerLatency));
+						StrAppend(ping, "\n  ", FormatRuntime(_(/* TRANSLATORS: Network connectivity statistics */ "Provider latency: {:d} ms (Relayed)"), *latencies.providerLatency));
 					} else {
-						StrAppend(ping, "\n  ", fmt::format(fmt::runtime(_(/* TRANSLATORS: Network connectivity statistics */ "Provider latency: {:d} ms")), *latencies.providerLatency));
+						StrAppend(ping, "\n  ", FormatRuntime(_(/* TRANSLATORS: Network connectivity statistics */ "Provider latency: {:d} ms"), *latencies.providerLatency));
 					}
 				}
 				EventPlrMsg(ping);
@@ -1647,6 +1713,7 @@ void InventoryKeyPressed()
 	SpellbookFlag = false;
 	CloseGoldWithdraw();
 	CloseStash();
+	CloseVisualStore();
 }
 
 void CharacterSheetKeyPressed()
@@ -1695,6 +1762,7 @@ void QuestLogKeyPressed()
 	CloseCharPanel();
 	CloseGoldWithdraw();
 	CloseStash();
+	CloseVisualStore();
 }
 
 void DisplaySpellsKeyPressed()
@@ -1730,6 +1798,7 @@ void SpellBookKeyPressed()
 		}
 	}
 	CloseInventory();
+	CloseVisualStore();
 }
 
 void CycleSpellHotkeys(bool next)
@@ -1774,15 +1843,38 @@ bool CanPlayerTakeAction()
 	return !IsPlayerDead() && IsGameRunning();
 }
 
+bool CanAdjustGameSpeed()
+{
+	return !gbIsMultiplayer && !demo::IsRunning() && !demo::IsRecording()
+	    && !InGameMenu() && PauseMode == 0 && !DropGoldFlag && !IsWithdrawGoldOpen
+	    && !IsPlayerDead();
+}
+
+void SetGameSpeedWithIndicator(int speed)
+{
+	if (std::cmp_equal(speed, sgGameInitInfo.nTickRate))
+		return;
+
+	SetGameSpeed(speed);
+	GameSpeedChangedAt = SDL_GetTicks();
+}
+
+void AdjustGameSpeed(int delta)
+{
+	const int speed = sgGameInitInfo.nTickRate;
+	// A custom config can put the speed outside the slider range. Never step in the opposite direction.
+	if ((delta > 0 && speed >= MaxGameSpeed) || (delta < 0 && speed <= MinGameSpeed))
+		return;
+
+	SetGameSpeedWithIndicator(std::clamp(speed + delta, MinGameSpeed, MaxGameSpeed));
+}
+
 bool CanAutomapBeToggledOff()
 {
 	// check if every window is closed - if yes, automap can be toggled off
-	if (!QuestLogIsOpen && !IsWithdrawGoldOpen && !IsStashOpen && !CharFlag
+	return !QuestLogIsOpen && !IsWithdrawGoldOpen && !IsStashOpen && !IsVisualStoreOpen && !CharFlag
 	    && !SpellbookFlag && !invflag && !isGameMenuOpen && !qtextflag && !SpellSelectFlag
-	    && !ChatLogFlag && !HelpFlag)
-		return true;
-
-	return false;
+	    && !ChatLogFlag && !HelpFlag;
 }
 
 void OptionLanguageCodeChanged()
@@ -1801,10 +1893,48 @@ const auto OptionChangeHandlerLanguage = (GetOptions().Language.code.SetValueCha
 
 } // namespace
 
+void SetGameSpeed(int speed)
+{
+	assert(speed >= MinGameSpeed && speed <= MaxGameSpeed);
+	sgGameInitInfo.nTickRate = static_cast<uint8_t>(speed);
+	GetOptions().Gameplay.tickRate.SetValue(speed);
+	gnTickDelay = 1000 / speed;
+}
+
+bool IsGameSpeedIndicatorVisible()
+{
+	if (GameSpeedChangedAt && SDL_GetTicks() - *GameSpeedChangedAt >= 1000)
+		GameSpeedChangedAt.reset();
+	return GameSpeedChangedAt.has_value();
+}
+
+uint32_t GetGameId()
+{
+	uint32_t declared = 0;
+	bool hasDeclared = false;
+	bool hasUnrecognisedMod = false;
+	for (const ModIdentifier &mod : ActiveModIdentifiers) {
+		const std::string &programId = mod.manifest.programId;
+		const uint32_t candidate = programId.size() == 4 ? LoadBE32(programId.data()) : 0;
+		// A mod may not brand itself as DRTL/DSHR
+		if (candidate != 0 && candidate != GameIdDiabloFull && candidate != GameIdDiabloSpawn) {
+			declared = candidate; // last active mod that declares one wins
+			hasDeclared = true;
+		} else if (!mod.whitelisted) {
+			hasUnrecognisedMod = true;
+		}
+	}
+	if (hasDeclared)
+		return declared;
+	if (hasUnrecognisedMod)
+		return GameIdGenericMod;
+	return gbIsSpawn ? GameIdDiabloSpawn : GameIdDiabloFull;
+}
+
 void InitKeymapActions()
 {
 	Options &options = GetOptions();
-	for (uint32_t i = 0; i < 8; ++i) {
+	for (uint32_t i = 0; i < MaxBeltItems; ++i) {
 		options.Keymapper.AddAction(
 		    "BeltItem{}",
 		    N_("Belt item {}"),
@@ -2042,6 +2172,30 @@ void InitKeymapActions()
 	    SDLK_PAUSE,
 	    diablo_pause_game);
 	options.Keymapper.AddAction(
+	    "IncreaseGameSpeed",
+	    N_("Increase game speed"),
+	    N_("Increases the game speed in single player."),
+	    SDLK_UNKNOWN,
+	    [] { AdjustGameSpeed(GameSpeedStep); },
+	    nullptr,
+	    CanAdjustGameSpeed);
+	options.Keymapper.AddAction(
+	    "DecreaseGameSpeed",
+	    N_("Decrease game speed"),
+	    N_("Decreases the game speed in single player."),
+	    SDLK_UNKNOWN,
+	    [] { AdjustGameSpeed(-GameSpeedStep); },
+	    nullptr,
+	    CanAdjustGameSpeed);
+	options.Keymapper.AddAction(
+	    "ResetGameSpeed",
+	    N_("Reset game speed"),
+	    N_("Resets the game speed to its minimum in single player."),
+	    SDLK_UNKNOWN,
+	    [] { SetGameSpeedWithIndicator(MinGameSpeed); },
+	    nullptr,
+	    CanAdjustGameSpeed);
+	options.Keymapper.AddAction(
 	    "DecreaseBrightness",
 	    N_("Decrease Brightness"),
 	    N_("Reduce screen brightness."),
@@ -2078,8 +2232,8 @@ void InitKeymapActions()
 	    N_("Displays game infos."),
 	    'V',
 	    [] {
-		    EventPlrMsg(fmt::format(
-		                    fmt::runtime(_(/* TRANSLATORS: {:s} means: Project Name, Game Version. */ "{:s} {:s}")),
+		    EventPlrMsg(FormatRuntime(
+		                    _(/* TRANSLATORS: {:s} means: Project Name, Game Version. */ "{:s} {:s}"),
 		                    PROJECT_NAME,
 		                    PROJECT_VERSION),
 		        UiFlags::ColorWhite);
@@ -2124,7 +2278,7 @@ void InitKeymapActions()
 void InitPadmapActions()
 {
 	Options &options = GetOptions();
-	for (int i = 0; i < 8; ++i) {
+	for (int i = 0; i < MaxBeltItems; ++i) {
 		options.Padmapper.AddAction(
 		    "BeltItem{}",
 		    N_("Belt item {}"),
@@ -2590,8 +2744,8 @@ void InitPadmapActions()
 	    N_("Displays game infos."),
 	    ControllerButton_NONE,
 	    [] {
-		    EventPlrMsg(fmt::format(
-		                    fmt::runtime(_(/* TRANSLATORS: {:s} means: Project Name, Game Version. */ "{:s} {:s}")),
+		    EventPlrMsg(FormatRuntime(
+		                    _(/* TRANSLATORS: {:s} means: Project Name, Game Version. */ "{:s} {:s}"),
 		                    PROJECT_NAME,
 		                    PROJECT_VERSION),
 		        UiFlags::ColorWhite);
@@ -2640,6 +2794,7 @@ void FreeGameMem()
 	FreeObjectGFX();
 	FreeTownerGFX();
 	FreeStashGFX();
+	FreeVisualStoreGFX();
 #ifndef USE_SDL1
 	DeactivateVirtualGamepad();
 	FreeVirtualGamepadGFX();
@@ -2737,6 +2892,12 @@ int DiabloMain(int argc, char **argv)
 	LoadLanguageArchive();
 
 	ApplicationInit();
+
+	// Ensure the core archives are up to date before loading any assets from them,
+	// e.g. `lua\inspect.lua` is loaded during `LuaInitialize()` and would otherwise
+	// abort with a confusing "Asset not found" error on an out-of-date archive.
+	CheckArchivesUpToDate();
+
 	LuaInitialize();
 	if (!demo::IsRunning()) SaveOptions();
 
@@ -2754,6 +2915,7 @@ int DiabloMain(int argc, char **argv)
 	LoadMonsterData();
 	LoadItemData();
 	LoadObjectData();
+	LoadShrineData();
 	LoadQuestData();
 
 	DiabloInit();
@@ -2804,17 +2966,22 @@ bool TryIconCurs()
 		else if (pcursstashitem != StashStruct::EmptyCell) {
 			Item &item = Stash.stashList[pcursstashitem];
 			item._iIdentified = true;
+			Stash.dirty = true;
 		}
 		NewCursor(CURSOR_HAND);
 		return true;
 	}
 
 	if (pcurs == CURSOR_REPAIR) {
-		if (pcursinvitem != -1 && !IsInspectingPlayer())
-			DoRepair(myPlayer, pcursinvitem);
-		else if (pcursstashitem != StashStruct::EmptyCell) {
+		if (pcursinvitem != -1 && !IsInspectingPlayer()) {
+			if (IsVisualStoreOpen)
+				VisualStoreRepairItem(pcursinvitem);
+			else
+				DoRepair(myPlayer, pcursinvitem);
+		} else if (pcursstashitem != StashStruct::EmptyCell) {
 			Item &item = Stash.stashList[pcursstashitem];
 			RepairItem(item, myPlayer.getCharacterLevel());
+			Stash.dirty = true;
 		}
 		NewCursor(CURSOR_HAND);
 		return true;
@@ -2826,6 +2993,7 @@ bool TryIconCurs()
 		else if (pcursstashitem != StashStruct::EmptyCell) {
 			Item &item = Stash.stashList[pcursstashitem];
 			RechargeItem(item, myPlayer);
+			Stash.dirty = true;
 		}
 		NewCursor(CURSOR_HAND);
 		return true;
@@ -2838,6 +3006,7 @@ bool TryIconCurs()
 		else if (pcursstashitem != StashStruct::EmptyCell) {
 			Item &item = Stash.stashList[pcursstashitem];
 			changeCursor = ApplyOilToItem(item, myPlayer);
+			Stash.dirty = true;
 		}
 		if (changeCursor)
 			NewCursor(CURSOR_HAND);
@@ -2981,6 +3150,11 @@ bool PressEscKey()
 		rv = true;
 	}
 
+	if (IsTextPromptOpen()) { // Lua mod support
+		TextPromptKeyPress(SDLK_ESCAPE);
+		rv = true;
+	}
+
 	if (SpellSelectFlag) {
 		SpellSelectFlag = false;
 		rv = true;
@@ -2994,7 +3168,7 @@ bool PressEscKey()
 	return rv;
 }
 
-void DisableInputEventHandler(const SDL_Event &event, uint16_t modState)
+void DisableInputEventHandler(const SDL_Event &event, uint16_t /*modState*/)
 {
 	switch (event.type) {
 	case SDL_EVENT_MOUSE_MOTION:
@@ -3089,7 +3263,7 @@ void LoadGameLevelStash()
 	gbIsHellfireSaveGame = isHellfireSaveGame;
 }
 
-tl::expected<void, std::string> LoadGameLevelDungeon(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
+std::expected<void, std::string> LoadGameLevelDungeon(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
 {
 	if (firstflag || lvldir == ENTRY_LOAD || !myPlayer._pLvlVisited[currlevel] || gbIsMultiplayer) {
 		HoldThemeRooms();
@@ -3185,7 +3359,7 @@ void LoadGameLevelSetVisited()
 	}
 }
 
-tl::expected<void, std::string> LoadGameLevelTown(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
+std::expected<void, std::string> LoadGameLevelTown(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
 {
 	for (int i = 0; i < MAXDUNX; i++) { // NOLINT(modernize-loop-convert)
 		for (int j = 0; j < MAXDUNY; j++) {
@@ -3195,6 +3369,7 @@ tl::expected<void, std::string> LoadGameLevelTown(bool firstflag, lvl_entry lvld
 
 	InitTowners();
 	InitStash();
+	InitVisualStore();
 	InitItems();
 	InitMissiles();
 
@@ -3213,9 +3388,9 @@ tl::expected<void, std::string> LoadGameLevelTown(bool firstflag, lvl_entry lvld
 	return {};
 }
 
-tl::expected<void, std::string> LoadGameLevelSetLevel(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
+std::expected<void, std::string> LoadGameLevelSetLevel(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
 {
-	LoadSetMap();
+	RETURN_IF_ERROR(LoadSetMap());
 	IncProgress();
 	RETURN_IF_ERROR(GetLevelMTypes());
 	IncProgress();
@@ -3265,7 +3440,7 @@ tl::expected<void, std::string> LoadGameLevelSetLevel(bool firstflag, lvl_entry 
 	return {};
 }
 
-tl::expected<void, std::string> LoadGameLevelStandardLevel(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
+std::expected<void, std::string> LoadGameLevelStandardLevel(bool firstflag, lvl_entry lvldir, const Player &myPlayer)
 {
 	CreateLevel(lvldir);
 
@@ -3314,9 +3489,9 @@ tl::expected<void, std::string> LoadGameLevelStandardLevel(bool firstflag, lvl_e
 	SetRndSeedForDungeonLevel();
 
 	if (leveltype == DTYPE_TOWN) {
-		LoadGameLevelTown(firstflag, lvldir, myPlayer);
+		RETURN_IF_ERROR(LoadGameLevelTown(firstflag, lvldir, myPlayer));
 	} else {
-		LoadGameLevelDungeon(firstflag, lvldir, myPlayer);
+		RETURN_IF_ERROR(LoadGameLevelDungeon(firstflag, lvldir, myPlayer));
 	}
 
 	PlayDungMsgs();
@@ -3348,7 +3523,7 @@ void LoadGameLevelCalculateCursor()
 	CheckCursMove();
 }
 
-tl::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
+std::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 {
 	const _music_id neededTrack = GetLevelMusic(leveltype);
 
@@ -3432,6 +3607,7 @@ tl::expected<void, std::string> LoadGameLevel(bool firstflag, lvl_entry lvldir)
 
 	CompleteProgress();
 
+	MarkWalkabilityChanged();
 	LoadGameLevelCalculateCursor();
 	return {};
 }

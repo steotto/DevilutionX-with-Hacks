@@ -1,0 +1,65 @@
+---
+name: Nintendo WII
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+  pull_request:
+    types: [opened, synchronize]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to build'
+        required: true
+        type: string
+  workflow_dispatch:
+
+concurrency:
+  group: Nintendo WII-${{ inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkitppc:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+
+      - name: Install dependencies
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends --no-install-suggests \
+            gettext smpq
+
+      - name: Configure CMake
+        run: |
+          cmake \
+            -S . \
+            -B build \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_TOOLCHAIN_FILE=/opt/devkitpro/cmake/Wii.cmake
+
+      - name: Build DevilutionX
+        run: cmake --build build
+
+      - name: Package
+        working-directory: build
+        run: cmake -E tar cf ../devilutionx-wii.zip --format=zip devilutionx.dol assets mods
+
+      - name: Upload Package
+        if: ${{ !env.ACT }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: devilutionx-wii.zip
+          path: devilutionx-wii.zip

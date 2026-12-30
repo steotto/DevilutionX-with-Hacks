@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+#include <string>
 #include <string_view>
-
-#include <fmt/format.h>
+#include <utility>
+#include <vector>
 
 #include "controls/control_mode.hpp"
 #include "controls/plrctrls.h"
@@ -26,11 +28,15 @@
 #include "multi.h"
 #include "options.h"
 #include "panels/info_box.hpp"
+#include "panels/quest_log.hpp"
 #include "qol/stash.h"
+#include "qol/visual_store.h"
 #include "tables/townerdat.hpp"
 #include "towners.h"
+#include "utils/format.hpp"
 #include "utils/format_int.hpp"
 #include "utils/language.h"
+#include "utils/log.hpp"
 #include "utils/str_cat.hpp"
 #include "utils/utf8.hpp"
 
@@ -54,6 +60,84 @@ StaticVector<Item, NumWitchItemsHf> WitchItems;
 int BoyItemLevel;
 Item BoyItem;
 
+/** Remember currently selected text line from TextLine while displaying a dialog */
+int OldTextLine;
+/** Currently selected text line from TextLine */
+int CurrentTextLine;
+/** Remember last scroll position */
+int OldScrollPos;
+/** Scroll position */
+int ScrollPos;
+/** Remember current store while displaying a dialog */
+TalkID OldActiveStore;
+/** Temporary item used to hold the item being traded */
+Item TempItem;
+
+std::vector<std::pair<std::string, std::vector<TownerDialogOption>>> ExtraTownerOptions;
+
+const char *TownerNameForTalkID(TalkID s)
+{
+	switch (s) {
+	case TalkID::Smith: return "griswold";
+	case TalkID::Witch: return "adria";
+	case TalkID::Boy: return "wirt";
+	case TalkID::Healer: return "pepin";
+	case TalkID::Storyteller: return "cain";
+	case TalkID::Tavern: return "ogden";
+	case TalkID::Drunk: return "farnham";
+	case TalkID::Barmaid: return "gillian";
+	default: return nullptr;
+	}
+}
+
+/** Finds the entry for a towner in ExtraTownerOptions, or nullptr if none. */
+static std::vector<TownerDialogOption> *FindExtraTownerOptions(std::string_view townerName)
+{
+	for (auto &[name, opts] : ExtraTownerOptions) {
+		if (name == townerName)
+			return &opts;
+	}
+	return nullptr;
+}
+
+void RegisterTownerDialogOption(std::string_view townerName,
+    std::function<std::string()> getLabel,
+    std::function<void()> onSelect)
+{
+	// Validate that the towner name is known.
+	bool found = false;
+	for (const auto &[id, shortName] : TownerShortNames) {
+		if (shortName == townerName) {
+			found = true;
+			break;
+		}
+	}
+	if (!found) {
+		LogWarn("RegisterTownerDialogOption: unknown towner name \"{}\"", townerName);
+	}
+
+	if (auto *opts = FindExtraTownerOptions(townerName); opts != nullptr) {
+		opts->push_back({ std::move(getLabel), std::move(onSelect) });
+	} else {
+		std::vector<TownerDialogOption> newOpts;
+		newOpts.push_back({ std::move(getLabel), std::move(onSelect) });
+		ExtraTownerOptions.emplace_back(std::string(townerName), std::move(newOpts));
+	}
+}
+
+/**
+ * Maps dialog line number to ExtraTownerOptions vector index for
+ * options visible in the current dialog session.
+ * Indexed by text line number (0..NumStoreLines-1).
+ */
+static std::optional<size_t> CurrentExtraOptionIndices[NumStoreLines];
+
+void ClearTownerDialogOptions()
+{
+	ExtraTownerOptions.clear();
+	std::fill(std::begin(CurrentExtraOptionIndices), std::end(CurrentExtraOptionIndices), std::nullopt);
+}
+
 namespace {
 
 /** The current towner being interacted with */
@@ -64,10 +148,6 @@ bool IsTextFullSize;
 
 /** Number of text lines in the current dialog */
 int NumTextLines;
-/** Remember currently selected text line from TextLine while displaying a dialog */
-int OldTextLine;
-/** Currently selected text line from TextLine */
-int CurrentTextLine;
 
 struct STextStruct {
 	enum Type : uint8_t {
@@ -109,10 +189,6 @@ bool RenderGold;
 
 /** Does the current panel have a scrollbar */
 bool HasScrollbar;
-/** Remember last scroll position */
-int OldScrollPos;
-/** Scroll position */
-int ScrollPos;
 /** Next scroll position */
 int NextScrollPos;
 /** Previous scroll position */
@@ -121,25 +197,6 @@ int PreviousScrollPos;
 int8_t CountdownScrollUp;
 /** Countdown for the push state of the scroll down button */
 int8_t CountdownScrollDown;
-
-/** Remember current store while displaying a dialog */
-TalkID OldActiveStore;
-
-/** Temporary item used to hold the item being traded */
-Item TempItem;
-
-/** Maps from towner IDs to NPC names. */
-const char *const TownerNames[] = {
-	N_("Griswold"),
-	N_("Pepin"),
-	"",
-	N_("Ogden"),
-	N_("Cain"),
-	N_("Farnham"),
-	N_("Adria"),
-	N_("Gillian"),
-	N_("Wirt"),
-};
 
 constexpr int PaddingTop = 32;
 
@@ -207,8 +264,8 @@ void DrawSTextBack(const Surface &out)
 void DrawSSlider(const Surface &out, int y1, int y2)
 {
 	const Point uiPosition = GetUIRectangle().position;
-	int yd1 = y1 * 12 + 44 + uiPosition.y;
-	const int yd2 = y2 * 12 + 44 + uiPosition.y;
+	int yd1 = (y1 * 12) + 44 + uiPosition.y;
+	const int yd2 = (y2 * 12) + 44 + uiPosition.y;
 	if (CountdownScrollUp != -1)
 		ClxDraw(out, { uiPosition.x + 601, yd1 }, (*pSTextSlidCels)[11]);
 	else
@@ -230,7 +287,7 @@ void DrawSSlider(const Surface &out, int y1, int y2)
 		yd3 = 1000 * (ScrollPos + ((yd3 - PreviousScrollPos) / 4)) / (CurrentItemIndex - 1) * (y2 * 12 - y1 * 12 - 24) / 1000;
 	else
 		yd3 = 0;
-	ClxDraw(out, { uiPosition.x + 601, (y1 + 1) * 12 + 44 + uiPosition.y + yd3 }, (*pSTextSlidCels)[12]);
+	ClxDraw(out, { uiPosition.x + 601, ((y1 + 1) * 12) + 44 + uiPosition.y + yd3 }, (*pSTextSlidCels)[12]);
 }
 
 void AddSLine(size_t y)
@@ -259,6 +316,44 @@ void AddSText(uint8_t x, size_t y, std::string_view text, UiFlags flags, bool se
 	TextLine[y].type = sel ? STextStruct::Selectable : STextStruct::Label;
 	TextLine[y].cursId = cursId;
 	TextLine[y].cursIndent = cursIndent;
+}
+
+/** A row of a top-level towner menu. */
+struct TownerMenuEntry {
+	int line;
+	std::string text;
+	UiFlags flags;
+	bool selectable;
+};
+
+/** Entries of the top-level towner menu being built. StartStore draws them with DrawTownerMenu. */
+std::vector<TownerMenuEntry> TownerMenuEntries;
+
+/** Adds a selectable option to the towner menu being built. */
+void AddMenuEntry(int line, std::string_view text)
+{
+	TownerMenuEntries.push_back({ line, std::string(text), UiFlags::ColorWhite | UiFlags::AlignCenter, true });
+}
+
+/** Adds the selectable "Talk to <towner>" option to the towner menu being built. */
+void AddTalkMenuEntry(int line, std::string_view text)
+{
+	TownerMenuEntries.push_back({ line, std::string(text), UiFlags::ColorBlue | UiFlags::AlignCenter, true });
+}
+
+/** Adds a plain, non-selectable text row to the towner menu being built. */
+void AddMenuLabel(int line, std::string_view text)
+{
+	TownerMenuEntries.push_back({ line, std::string(text), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false });
+}
+
+/** Draws the towner menu being built into TextLine. */
+void DrawTownerMenu()
+{
+	for (const TownerMenuEntry &entry : TownerMenuEntries) {
+		AddSText(0, entry.line, entry.text, entry.flags, entry.selectable);
+	}
+	TownerMenuEntries.clear();
 }
 
 void AddOptionsBackButton()
@@ -300,7 +395,7 @@ void PrintStoreItem(const Item &item, int l, UiFlags flags, bool cursIndent = fa
 	if (item._iMiscId == IMISC_STAFF && item._iMaxCharges != 0) {
 		if (!productLine.empty())
 			productLine.append(_(",  "));
-		productLine.append(fmt::format(fmt::runtime(_("Charges: {:d}/{:d}")), item._iCharges, item._iMaxCharges));
+		productLine.append(FormatRuntime(_("Charges: {:d}/{:d}"), item._iCharges, item._iMaxCharges));
 	}
 	if (!productLine.empty()) {
 		AddSText(40, l, productLine, flags, false, -1, cursIndent);
@@ -310,11 +405,11 @@ void PrintStoreItem(const Item &item, int l, UiFlags flags, bool cursIndent = fa
 
 	if (item._itype != ItemType::Misc) {
 		if (item._iClass == ICLASS_WEAPON)
-			productLine = fmt::format(fmt::runtime(_("Damage: {:d}-{:d}  ")), item._iMinDam, item._iMaxDam);
+			productLine = FormatRuntime(_("Damage: {:d}-{:d}  "), item._iMinDam, item._iMaxDam);
 		else if (item._iClass == ICLASS_ARMOR)
-			productLine = fmt::format(fmt::runtime(_("Armor: {:d}  ")), item._iAC);
+			productLine = FormatRuntime(_("Armor: {:d}  "), item._iAC);
 		if (item._iMaxDur != DUR_INDESTRUCTIBLE && item._iMaxDur != 0)
-			productLine += fmt::format(fmt::runtime(_("Dur: {:d}/{:d}")), item._iDurability, item._iMaxDur);
+			productLine += FormatRuntime(_("Dur: {:d}/{:d}"), item._iDurability, item._iMaxDur);
 		else
 			productLine.append(_("Indestructible"));
 	}
@@ -328,32 +423,13 @@ void PrintStoreItem(const Item &item, int l, UiFlags flags, bool cursIndent = fa
 			productLine.append(_(",  "));
 		productLine.append(_("Required:"));
 		if (str != 0)
-			productLine.append(fmt::format(fmt::runtime(_(" {:d} Str")), str));
+			productLine.append(FormatRuntime(_(" {:d} Str"), str));
 		if (mag != 0)
-			productLine.append(fmt::format(fmt::runtime(_(" {:d} Mag")), mag));
+			productLine.append(FormatRuntime(_(" {:d} Mag"), mag));
 		if (dex != 0)
-			productLine.append(fmt::format(fmt::runtime(_(" {:d} Dex")), dex));
+			productLine.append(FormatRuntime(_(" {:d} Dex"), dex));
 	}
 	AddSText(40, l++, productLine, flags, false, -1, cursIndent);
-}
-
-bool StoreAutoPlace(Item &item, bool persistItem)
-{
-	Player &player = *MyPlayer;
-
-	if (AutoEquipEnabled(player, item) && AutoEquip(player, item, persistItem, true)) {
-		return true;
-	}
-
-	if (AutoPlaceItemInBelt(player, item, persistItem, true)) {
-		return true;
-	}
-
-	if (persistItem) {
-		return AutoPlaceItemInInventory(player, item, true);
-	}
-
-	return CanFitItemInInventory(player, item);
 }
 
 void ScrollVendorStore(std::span<Item> itemData, int storeLimit, int idx, int selling = true)
@@ -374,7 +450,7 @@ void ScrollVendorStore(std::span<Item> itemData, int storeLimit, int idx, int se
 		if (CurrentTextLine != -1 && !TextLine[CurrentTextLine].isSelectable() && CurrentTextLine != BackButtonLine())
 			CurrentTextLine = NextScrollPos;
 	} else {
-		NumTextLines = std::max(static_cast<int>(storeLimit) - 4, 0);
+		NumTextLines = std::max(storeLimit - 4, 0);
 	}
 }
 
@@ -385,12 +461,17 @@ void StartSmith()
 	AddSText(0, 1, _("Welcome to the"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 3, _("Blacksmith's shop"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 7, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 10, _("Talk to Griswold"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 12, _("Buy basic items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 14, _("Buy premium items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 16, _("Sell items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Repair items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 20, _("Leave the shop"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+	AddTalkMenuEntry(10, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_SMITH)));
+	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
+		AddMenuEntry(12, _("Trade / Repair"));
+		AddMenuEntry(14, _("Leave the shop"));
+	} else {
+		AddMenuEntry(12, _("Buy basic items"));
+		AddMenuEntry(14, _("Buy premium items"));
+		AddMenuEntry(16, _("Sell items"));
+		AddMenuEntry(18, _("Repair items"));
+		AddMenuEntry(20, _("Leave the shop"));
+	}
 	AddSLine(5);
 	CurrentItemIndex = 20;
 }
@@ -403,12 +484,6 @@ void ScrollSmithBuy(int idx)
 uint32_t TotalPlayerGold()
 {
 	return MyPlayer->_pGold + Stash.gold;
-}
-
-// TODO: Change `_iIvalue` to be unsigned instead of passing `int` here.
-bool PlayerCanAfford(int price)
-{
-	return TotalPlayerGold() >= static_cast<uint32_t>(price);
 }
 
 void StartSmithBuy()
@@ -474,7 +549,7 @@ bool StartSmithPremiumBuy()
 
 bool SmithSellOk(int i)
 {
-	Item *pI;
+	const Item *pI;
 
 	if (i >= 0) {
 		pI = &MyPlayer->InvList[i];
@@ -482,24 +557,7 @@ bool SmithSellOk(int i)
 		pI = &MyPlayer->SpdList[-(i + 1)];
 	}
 
-	if (pI->isEmpty())
-		return false;
-
-	if (pI->_iMiscId > IMISC_OILFIRST && pI->_iMiscId < IMISC_OILLAST)
-		return true;
-
-	if (pI->_itype == ItemType::Misc)
-		return false;
-	if (pI->_itype == ItemType::Gold)
-		return false;
-	if (pI->_itype == ItemType::Staff && (!gbIsHellfire || IsValidSpell(pI->_iSpell)))
-		return false;
-	if (pI->_iClass == ICLASS_QUEST)
-		return false;
-	if (pI->IDidx == IDI_LAZSTAFF)
-		return false;
-
-	return true;
+	return SmithWillBuy(*pI);
 }
 
 void ScrollSmithSell(int idx)
@@ -660,12 +718,20 @@ void StartWitch()
 	HasScrollbar = false;
 	AddSText(0, 2, _("Witch's shack"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 12, _("Talk to Adria"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 14, _("Buy items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 16, _("Sell items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Recharge staves"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 20, _("Leave the shack"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSLine(5);
+	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_WITCH)));
+	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
+		AddMenuEntry(14, _("Buy / Sell"));
+		AddMenuEntry(16, _("Recharge staves"));
+		AddMenuEntry(18, _("Leave the shack"));
+		AddSLine(4);
+	} else {
+		AddMenuEntry(14, _("Buy items"));
+		AddMenuEntry(16, _("Sell items"));
+		AddMenuEntry(18, _("Recharge staves"));
+		AddMenuEntry(20, _("Leave the shack"));
+		AddSLine(5);
+	}
+
 	CurrentItemIndex = 20;
 }
 
@@ -714,28 +780,14 @@ void StartWitchBuy()
 
 bool WitchSellOk(int i)
 {
-	Item *pI;
-
-	bool rv = false;
+	const Item *pI;
 
 	if (i >= 0)
 		pI = &MyPlayer->InvList[i];
 	else
 		pI = &MyPlayer->SpdList[-(i + 1)];
 
-	if (pI->_itype == ItemType::Misc)
-		rv = true;
-	if (pI->_iMiscId > 29 && pI->_iMiscId < 41)
-		rv = false;
-	if (pI->_iClass == ICLASS_QUEST)
-		rv = false;
-	if (pI->_itype == ItemType::Staff && (!gbIsHellfire || IsValidSpell(pI->_iSpell)))
-		rv = true;
-	if (pI->IDidx >= IDI_FIRSTQUEST && pI->IDidx <= IDI_LASTQUEST)
-		rv = false;
-	if (pI->IDidx == IDI_LAZSTAFF)
-		rv = false;
-	return rv;
+	return WitchWillBuy(*pI);
 }
 
 void StartWitchSell()
@@ -945,18 +997,18 @@ void StartBoy()
 {
 	IsTextFullSize = false;
 	HasScrollbar = false;
-	AddSText(0, 2, _("Wirt the Peg-legged boy"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
+	AddSText(0, 2, GetTownerFullName(TOWN_PEGBOY), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSLine(5);
 	if (!BoyItem.isEmpty()) {
-		AddSText(0, 8, _("Talk to Wirt"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-		AddSText(0, 12, _("I have something for sale,"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-		AddSText(0, 14, _("but it will cost 50 gold"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-		AddSText(0, 16, _("just to take a look. "), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-		AddSText(0, 18, _("What have you got?"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-		AddSText(0, 20, _("Say goodbye"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+		AddTalkMenuEntry(8, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_PEGBOY)));
+		AddMenuLabel(12, _("I have something for sale,"));
+		AddMenuLabel(14, _("but it will cost 50 gold"));
+		AddMenuLabel(16, _("just to take a look. "));
+		AddMenuEntry(18, _("What have you got?"));
+		AddMenuEntry(20, _("Say goodbye"));
 	} else {
-		AddSText(0, 12, _("Talk to Wirt"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-		AddSText(0, 18, _("Say goodbye"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+		AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_PEGBOY)));
+		AddMenuEntry(18, _("Say goodbye"));
 	}
 }
 
@@ -1008,9 +1060,9 @@ void StartHealer()
 	AddSText(0, 1, _("Welcome to the"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 3, _("Healer's home"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 12, _("Talk to Pepin"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 14, _("Buy items"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Leave Healer's home"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_HEALER)));
+	AddMenuEntry(14, _("Buy items"));
+	AddMenuEntry(18, _("Leave Healer's home"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
 }
@@ -1048,9 +1100,9 @@ void StartStoryteller()
 	HasScrollbar = false;
 	AddSText(0, 2, _("The Town Elder"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 12, _("Talk to Cain"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 14, _("Identify an item"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Say goodbye"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_STORY)));
+	AddMenuEntry(14, _("Identify an item"));
+	AddMenuEntry(18, _("Say goodbye"));
 	AddSLine(5);
 }
 
@@ -1180,10 +1232,10 @@ void StartTalk()
 
 	IsTextFullSize = false;
 	HasScrollbar = false;
-	AddSText(0, 2, fmt::format(fmt::runtime(_("Talk to {:s}")), _(TownerNames[TownerId])), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
+	AddSText(0, 2, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TownerId)), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSLine(5);
 	if (gbIsSpawn) {
-		AddSText(0, 10, fmt::format(fmt::runtime(_("Talking to {:s}")), _(TownerNames[TownerId])), UiFlags::ColorWhite | UiFlags::AlignCenter, false);
+		AddSText(0, 10, FormatRuntime(_("Talking to {:s}"), GetTownerShortName(TownerId)), UiFlags::ColorWhite | UiFlags::AlignCenter, false);
 		AddSText(0, 12, _("is not available"), UiFlags::ColorWhite | UiFlags::AlignCenter, false);
 		AddSText(0, 14, _("in the shareware"), UiFlags::ColorWhite | UiFlags::AlignCenter, false);
 		AddSText(0, 16, _("version"), UiFlags::ColorWhite | UiFlags::AlignCenter, false);
@@ -1224,8 +1276,8 @@ void StartTavern()
 	AddSText(0, 1, _("Welcome to the"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 3, _("Rising Sun"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 12, _("Talk to Ogden"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Leave the tavern"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_TAVERN)));
+	AddMenuEntry(18, _("Leave the tavern"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
 }
@@ -1234,11 +1286,11 @@ void StartBarmaid()
 {
 	IsTextFullSize = false;
 	HasScrollbar = false;
-	AddSText(0, 2, _("Gillian"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
+	AddSText(0, 2, GetTownerShortName(TOWN_BMAID), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 12, _("Talk to Gillian"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 14, _("Access Storage"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Say goodbye"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_BMAID)));
+	AddMenuEntry(14, _("Access Storage"));
+	AddMenuEntry(18, _("Say goodbye"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
 }
@@ -1247,16 +1299,35 @@ void StartDrunk()
 {
 	IsTextFullSize = false;
 	HasScrollbar = false;
-	AddSText(0, 2, _("Farnham the Drunk"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
+	AddSText(0, 2, GetTownerFullName(TOWN_DRUNK), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
 	AddSText(0, 9, _("Would you like to:"), UiFlags::ColorWhitegold | UiFlags::AlignCenter, false);
-	AddSText(0, 12, _("Talk to Farnham"), UiFlags::ColorBlue | UiFlags::AlignCenter, true);
-	AddSText(0, 18, _("Say Goodbye"), UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+	AddTalkMenuEntry(12, FormatRuntime(_("Talk to {:s}"), GetTownerShortName(TOWN_DRUNK)));
+	AddMenuEntry(18, _("Say Goodbye"));
 	AddSLine(5);
 	CurrentItemIndex = 20;
 }
 
 void SmithEnter()
 {
+	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
+		switch (CurrentTextLine) {
+		case 10:
+			TownerId = TOWN_SMITH;
+			OldTextLine = 10;
+			OldActiveStore = TalkID::Smith;
+			StartStore(TalkID::Gossip);
+			break;
+		case 12:
+			ActiveStore = TalkID::None;
+			OpenVisualStore(VisualStoreVendor::Smith);
+			break;
+		case 14:
+			ActiveStore = TalkID::None;
+			break;
+		}
+		return;
+	}
+
 	switch (CurrentTextLine) {
 	case 10:
 		TownerId = TOWN_SMITH;
@@ -1484,6 +1555,28 @@ void SmithRepairEnter()
 
 void WitchEnter()
 {
+	if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
+		switch (CurrentTextLine) {
+		case 12:
+			OldTextLine = 12;
+			TownerId = TOWN_WITCH;
+			OldActiveStore = TalkID::Witch;
+			StartStore(TalkID::Gossip);
+			break;
+		case 14:
+			ActiveStore = TalkID::None;
+			OpenVisualStore(VisualStoreVendor::Witch);
+			break;
+		case 16:
+			StartStore(TalkID::WitchRecharge);
+			break;
+		case 18:
+			ActiveStore = TalkID::None;
+			break;
+		}
+		return;
+	}
+
 	switch (CurrentTextLine) {
 	case 12:
 		OldTextLine = 12;
@@ -1604,7 +1697,7 @@ void WitchRechargeEnter()
 {
 	if (CurrentTextLine == BackButtonLine()) {
 		StartStore(TalkID::Witch);
-		CurrentTextLine = 18;
+		CurrentTextLine = *GetOptions().Gameplay.storeUi == StoreUi::VisualGrid ? 16 : 18;
 		return;
 	}
 
@@ -1633,7 +1726,12 @@ void BoyEnter()
 			StartStore(TalkID::NoMoney);
 		} else {
 			TakePlrsMoney(50);
-			StartStore(TalkID::BoyBuy);
+			if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
+				ActiveStore = TalkID::None;
+				OpenVisualStore(VisualStoreVendor::Boy);
+			} else {
+				StartStore(TalkID::BoyBuy);
+			}
 		}
 		return;
 	}
@@ -1810,7 +1908,12 @@ void HealerEnter()
 		StartStore(TalkID::Gossip);
 		break;
 	case 14:
-		StartStore(TalkID::HealerBuy);
+		if (*GetOptions().Gameplay.storeUi == StoreUi::VisualGrid) {
+			ActiveStore = TalkID::None;
+			OpenVisualStore(VisualStoreVendor::Healer);
+		} else {
+			StartStore(TalkID::HealerBuy);
+		}
 		break;
 	case 18:
 		ActiveStore = TalkID::None;
@@ -1909,7 +2012,7 @@ void TalkEnter()
 	}
 
 	if (CurrentTextLine == sn - 2) {
-		Towner *target = GetTowner(TownerId);
+		Towner *target = GetTalkingTowner(TownerId);
 		assert(target != nullptr);
 		InitQTextMsg(target->gossip);
 		return;
@@ -2021,6 +2124,25 @@ void DrawSelector(const Surface &out, const Rectangle &rect, std::string_view te
 
 } // namespace
 
+bool StoreAutoPlace(Item &item, bool persistItem)
+{
+	Player &player = *MyPlayer;
+
+	if (AutoEquipEnabled(player, item) && AutoEquip(player, item, persistItem, true)) {
+		return true;
+	}
+
+	if (AutoPlaceItemInBelt(player, item, persistItem, true)) {
+		return true;
+	}
+
+	if (persistItem) {
+		return AutoPlaceItemInInventory(player, item, true);
+	}
+
+	return CanFitItemInInventory(player, item);
+}
+
 void AddStoreHoldRepair(Item *itm, int8_t i)
 {
 	Item *item;
@@ -2086,7 +2208,7 @@ void SetupTownStores()
 
 void FreeStoreMem()
 {
-	if (*GetOptions().Gameplay.showItemGraphicsInStores) {
+	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics) {
 		FreeHalfSizeItemSprites();
 	}
 	ActiveStore = TalkID::None;
@@ -2118,7 +2240,7 @@ void PrintSString(const Surface &out, int margin, int line, std::string_view tex
 	constexpr int CursWidth = INV_SLOT_SIZE_PX * 2;
 	constexpr int HalfCursWidth = CursWidth / 2;
 
-	if (*GetOptions().Gameplay.showItemGraphicsInStores && cursId >= 0) {
+	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics && cursId >= 0) {
 		const Size size = GetInvItemSize(static_cast<int>(CURSOR_FIRSTITEM) + cursId);
 		const bool useHalfSize = size.width > INV_SLOT_SIZE_PX || size.height > INV_SLOT_SIZE_PX;
 		const bool useRed = HasAnyOf(flags, UiFlags::ColorRed);
@@ -2126,8 +2248,8 @@ void PrintSString(const Surface &out, int margin, int line, std::string_view tex
 		    ? (useRed ? GetHalfSizeItemSpriteRed(cursId) : GetHalfSizeItemSprite(cursId))
 		    : GetInvItemSprite(static_cast<int>(CURSOR_FIRSTITEM) + cursId);
 		const Point position {
-			rect.position.x + (HalfCursWidth - sprite.width()) / 2,
-			rect.position.y + (TextHeight() * 3 + sprite.height()) / 2
+			rect.position.x + ((HalfCursWidth - sprite.width()) / 2),
+			rect.position.y + ((TextHeight() * 3 + sprite.height()) / 2)
 		};
 		if (useHalfSize || !useRed) {
 			ClxDraw(out, position, sprite);
@@ -2136,7 +2258,7 @@ void PrintSString(const Surface &out, int margin, int line, std::string_view tex
 		}
 	}
 
-	if (*GetOptions().Gameplay.showItemGraphicsInStores && cursIndent) {
+	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics && cursIndent) {
 		const Rectangle textRect { { rect.position.x + HalfCursWidth + 8, rect.position.y }, { rect.size.width - HalfCursWidth + 8, rect.size.height } };
 		DrawString(out, text, textRect, { .flags = flags });
 	} else {
@@ -2190,7 +2312,7 @@ void ClearSText(int s, int e)
 
 void StartStore(TalkID s)
 {
-	if (*GetOptions().Gameplay.showItemGraphicsInStores) {
+	if (*GetOptions().Gameplay.storeUi == StoreUi::ListWithItemGraphics) {
 		CreateHalfSizeItemSprites();
 	}
 	SpellbookFlag = false;
@@ -2200,37 +2322,12 @@ void StartStore(TalkID s)
 	QuestLogIsOpen = false;
 	CloseGoldDrop();
 	ClearSText(0, NumStoreLines);
+	TownerMenuEntries.clear();
 	ReleaseStoreBtn();
 
 	// Fire StoreOpened Lua event for main store entries
-	switch (s) {
-	case TalkID::Smith:
-		LuaEvent("StoreOpened", "griswold");
-		break;
-	case TalkID::Witch:
-		LuaEvent("StoreOpened", "adria");
-		break;
-	case TalkID::Boy:
-		LuaEvent("StoreOpened", "wirt");
-		break;
-	case TalkID::Healer:
-		LuaEvent("StoreOpened", "pepin");
-		break;
-	case TalkID::Storyteller:
-		LuaEvent("StoreOpened", "cain");
-		break;
-	case TalkID::Tavern:
-		LuaEvent("StoreOpened", "ogden");
-		break;
-	case TalkID::Drunk:
-		LuaEvent("StoreOpened", "farnham");
-		break;
-	case TalkID::Barmaid:
-		LuaEvent("StoreOpened", "gillian");
-		break;
-	default:
-		break;
-	}
+	if (const char *name = TownerNameForTalkID(s); name != nullptr)
+		lua::StoreOpened(name);
 
 	switch (s) {
 	case TalkID::Smith:
@@ -2317,6 +2414,45 @@ void StartStore(TalkID s)
 		break;
 	}
 
+	// Top-level towner menus are built by the Start* functions above.
+	DrawTownerMenu();
+
+	std::fill(std::begin(CurrentExtraOptionIndices), std::end(CurrentExtraOptionIndices), std::nullopt);
+	if (const char *extraTownerName = TownerNameForTalkID(s); extraTownerName != nullptr) {
+		if (auto *extraOpts = FindExtraTownerOptions(extraTownerName); extraOpts != nullptr) {
+			// Find the last selectable line (the "leave"/"say goodbye" option).
+			int lastSelectableLine = -1;
+			for (int i = NumStoreLines - 1; i >= 0; --i) {
+				if (TextLine[i].isSelectable()) {
+					lastSelectableLine = i;
+					break;
+				}
+			}
+
+			// Use the last available lines before the leave option, so mod options
+			// follow the built-in choices instead of appearing between the title
+			// and the first built-in choice.
+			std::vector<int> emptyLines;
+			for (int line = 10; line < lastSelectableLine; line += 2) {
+				if (!TextLine[line].hasText())
+					emptyLines.push_back(line);
+			}
+			const size_t numOptions = std::min(extraOpts->size(), emptyLines.size());
+			for (size_t optIdx = 0; optIdx < numOptions; ++optIdx) {
+				const int line = emptyLines[emptyLines.size() - numOptions + optIdx];
+				std::string label = (*extraOpts)[optIdx].getLabel();
+				if (!label.empty()) {
+					AddSText(0, line, label, UiFlags::ColorWhite | UiFlags::AlignCenter, true);
+					CurrentExtraOptionIndices[line] = optIdx;
+				}
+			}
+			if (numOptions < extraOpts->size()) {
+				LogWarn("Towner \"{}\" dialog: {} extra option(s) could not be placed (no empty lines)",
+				    extraTownerName, extraOpts->size() - numOptions);
+			}
+		}
+	}
+
 	CurrentTextLine = -1;
 	for (int i = 0; i < NumStoreLines; i++) {
 		if (TextLine[i].isSelectable()) {
@@ -2365,13 +2501,13 @@ void DrawSText(const Surface &out)
 	const Point uiPosition = GetUIRectangle().position;
 	for (int i = 0; i < NumStoreLines; i++) {
 		if (TextLine[i].isDivider())
-			DrawSLine(out, uiPosition.y + PaddingTop + TextLine[i].y + TextHeight() / 2);
+			DrawSLine(out, uiPosition.y + PaddingTop + TextLine[i].y + (TextHeight() / 2));
 		else if (TextLine[i].hasText())
 			PrintSString(out, TextLine[i]._sx, i, TextLine[i].text, TextLine[i].flags, TextLine[i]._sval, TextLine[i].cursId, TextLine[i].cursIndent);
 	}
 
 	if (RenderGold) {
-		PrintSString(out, 28, 1, fmt::format(fmt::runtime(_("Your gold: {:s}")), FormatInteger(TotalPlayerGold())).c_str(), UiFlags::ColorWhitegold | UiFlags::AlignRight);
+		PrintSString(out, 28, 1, FormatRuntime(_("Your gold: {:s}"), FormatInteger(TotalPlayerGold())).c_str(), UiFlags::ColorWhitegold | UiFlags::AlignRight);
 	}
 
 	if (HasScrollbar)
@@ -2429,7 +2565,7 @@ void StoreESC()
 		break;
 	case TalkID::WitchRecharge:
 		StartStore(TalkID::Witch);
-		CurrentTextLine = 18;
+		CurrentTextLine = *GetOptions().Gameplay.storeUi == StoreUi::VisualGrid ? 16 : 18;
 		break;
 	case TalkID::HealerBuy:
 		StartStore(TalkID::Healer);
@@ -2581,6 +2717,22 @@ void StoreEnter()
 	}
 
 	PlaySFX(SfxID::MenuSelect);
+
+	if (CurrentTextLine >= 0 && CurrentTextLine < NumStoreLines && CurrentExtraOptionIndices[CurrentTextLine].has_value()) {
+		size_t optIdx = *CurrentExtraOptionIndices[CurrentTextLine];
+		if (const char *townerName = TownerNameForTalkID(ActiveStore); townerName != nullptr) {
+			if (auto *extraOpts = FindExtraTownerOptions(townerName); extraOpts != nullptr && optIdx < extraOpts->size()) {
+				ActiveStore = TalkID::None;
+				(*extraOpts)[optIdx].onSelect();
+				// If onSelect() set ActiveStore (e.g. to open a sub-dialog), preserve it.
+				// Otherwise it stays TalkID::None (dialog closed).
+				return;
+			}
+		}
+		ActiveStore = TalkID::None;
+		return;
+	}
+
 	switch (ActiveStore) {
 	case TalkID::Smith:
 		SmithEnter();
@@ -2739,6 +2891,57 @@ void ReleaseStoreBtn()
 bool IsPlayerInStore()
 {
 	return ActiveStore != TalkID::None;
+}
+
+// TODO: Change `_iIvalue` to be unsigned instead of passing `int` here.
+bool PlayerCanAfford(int price)
+{
+	return TotalPlayerGold() >= static_cast<uint32_t>(price);
+}
+
+bool SmithWillBuy(const Item &item)
+{
+	if (item.isEmpty())
+		return false;
+
+	if (item._iMiscId > IMISC_OILFIRST && item._iMiscId < IMISC_OILLAST)
+		return true;
+
+	if (item._itype == ItemType::Misc)
+		return false;
+	if (item._itype == ItemType::Gold)
+		return false;
+	if (item._itype == ItemType::Staff && (!gbIsHellfire || IsValidSpell(item._iSpell)))
+		return false;
+	if (item._iClass == ICLASS_QUEST)
+		return false;
+	if (item.IDidx == IDI_LAZSTAFF)
+		return false;
+
+	return true;
+}
+
+bool WitchWillBuy(const Item &item)
+{
+	if (item.isEmpty())
+		return false;
+
+	bool rv = false;
+
+	if (item._itype == ItemType::Misc)
+		rv = true;
+	if (item._iMiscId > 29 && item._iMiscId < 41)
+		rv = false;
+	if (item._iClass == ICLASS_QUEST)
+		rv = false;
+	if (item._itype == ItemType::Staff && (!gbIsHellfire || IsValidSpell(item._iSpell)))
+		rv = true;
+	if (item.IDidx >= IDI_FIRSTQUEST && item.IDidx <= IDI_LASTQUEST)
+		rv = false;
+	if (item.IDidx == IDI_LAZSTAFF)
+		rv = false;
+
+	return rv;
 }
 
 } // namespace devilution

@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <limits>
 #include <string_view>
 #include <vector>
@@ -17,8 +18,6 @@
 #else
 #include <SDL.h>
 #endif
-
-#include <fmt/format.h>
 
 #include "DiabloUI/diabloui.h"
 #include "control/control.hpp"
@@ -35,14 +34,17 @@
 #include "headless_mode.hpp"
 #include "hwcursor.hpp"
 #include "inv.h"
+#include "items.h"
 #include "levels/trigs.h"
 #include "missiles.h"
 #include "options.h"
 #include "qol/itemlabels.h"
 #include "qol/stash.h"
+#include "qol/visual_store.h"
 #include "towners.h"
 #include "track.h"
 #include "utils/attributes.h"
+#include "utils/format.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
 #include "utils/palette_blending.hpp"
@@ -64,8 +66,12 @@ namespace {
 OptionalOwnedClxSpriteList pCursCels;
 OptionalOwnedClxSpriteList pCursCels2;
 
+/** Custom cursor sprites registered by mods. */
+std::vector<OwnedClxSpriteList> customCursorSprites;
+
 OptionalOwnedClxSpriteList *HalfSizeItemSprites;
 OptionalOwnedClxSpriteList *HalfSizeItemSpritesRed;
+size_t numHalfSizeItemSprites = 0;
 
 bool IsValidMonsterForSelection(const Monster &monster)
 {
@@ -282,7 +288,10 @@ bool TrySelectPixelBased(Point tile)
 		// Columns
 		Displacement ret = Displacement(Direction::East) * renderingPoint.x;
 		// Rows
-		ret += Displacement(Direction::South) * renderingPoint.y / 2;
+		// Simply dividing by 2 would produce the same result for both 1 and -1.
+		// Instead, pick the nearest even number that is less than y, then divide by 2.
+		const int evenY = renderingPoint.y - (renderingPoint.y & 1);
+		ret += Displacement(Direction::South) * evenY / 2;
 		if ((renderingPoint.y & 1) == 1)
 			ret.deltaY += 1;
 		return ret;
@@ -461,6 +470,17 @@ void FreeCursor()
 ClxSprite GetInvItemSprite(int cursId)
 {
 	assert(cursId > 0);
+
+	const int iCurs = cursId - static_cast<int>(CURSOR_FIRSTITEM);
+	if (iCurs >= ItemCAnimTblSize) {
+		const size_t customIdx = static_cast<size_t>(iCurs - ItemCAnimTblSize);
+		if (customIdx < customCursorSprites.size() && customCursorSprites[customIdx].numSprites() > 0) {
+			return customCursorSprites[customIdx][0];
+		}
+		// Save or mod references a custom cursor that is not registered (e.g. mod unloaded).
+		return GetInvItemSprite(static_cast<int>(CURSOR_FIRSTITEM));
+	}
+
 	const size_t numSprites = pCursCels->numSprites();
 	if (static_cast<size_t>(cursId) <= numSprites) {
 		return (*pCursCels)[cursId - 1];
@@ -478,11 +498,17 @@ Size GetInvItemSize(int cursId)
 
 ClxSprite GetHalfSizeItemSprite(int cursId)
 {
+	if (cursId >= ItemCAnimTblSize || static_cast<size_t>(cursId) >= numHalfSizeItemSprites || !HalfSizeItemSprites[cursId]) {
+		return GetInvItemSprite(static_cast<int>(CURSOR_FIRSTITEM) + cursId);
+	}
 	return (*HalfSizeItemSprites[cursId])[0];
 }
 
 ClxSprite GetHalfSizeItemSpriteRed(int cursId)
 {
+	if (cursId >= ItemCAnimTblSize || static_cast<size_t>(cursId) >= numHalfSizeItemSprites || !HalfSizeItemSpritesRed[cursId]) {
+		return GetInvItemSprite(static_cast<int>(CURSOR_FIRSTITEM) + cursId);
+	}
 	return (*HalfSizeItemSpritesRed[cursId])[0];
 }
 
@@ -492,6 +518,7 @@ void CreateHalfSizeItemSprites()
 		return;
 	const uint32_t numInvItems = pCursCels->numSprites() - (static_cast<uint32_t>(CURSOR_FIRSTITEM) - 1)
 	    + (pCursCels2.has_value() ? pCursCels2->numSprites() : 0);
+	numHalfSizeItemSprites = numInvItems;
 	HalfSizeItemSprites = new OptionalOwnedClxSpriteList[numInvItems];
 	HalfSizeItemSpritesRed = new OptionalOwnedClxSpriteList[numInvItems];
 	const uint8_t *redTrn = GetInfravisionTRN();
@@ -544,6 +571,25 @@ void FreeHalfSizeItemSprites()
 		delete[] HalfSizeItemSpritesRed;
 		HalfSizeItemSpritesRed = nullptr;
 	}
+	numHalfSizeItemSprites = 0;
+}
+
+int RegisterCustomCursorGraphic(OwnedClxSpriteList sprite)
+{
+	constexpr int maxItemCursorUint8 = std::numeric_limits<uint8_t>::max();
+	const int iCurs = ItemCAnimTblSize + static_cast<int>(customCursorSprites.size());
+	if (iCurs > maxItemCursorUint8) {
+		app_fatal(std::format(
+		    "Cannot register custom cursor graphic: cursor id {} would exceed Item._iCurs limit (0..{}, ItemCAnimTblSize is {}).",
+		    iCurs, maxItemCursorUint8, ItemCAnimTblSize));
+	}
+	customCursorSprites.push_back(std::move(sprite));
+	return iCurs;
+}
+
+void FreeCustomCursorSprites()
+{
+	customCursorSprites.clear();
 }
 
 void DrawItem(const Item &item, const Surface &out, Point position, ClxSprite clx)
@@ -627,7 +673,7 @@ void CheckTown()
 			if (EntranceBoundaryContains(missile.position.tile, cursPosition)) {
 				trigflag = true;
 				InfoString = _("Town Portal");
-				AddInfoBoxString(fmt::format(fmt::runtime(_("from {:s}")), Players[missile._misource]._pName));
+				AddInfoBoxString(FormatRuntime(_("from {:s}"), Players[missile._misource]._pName));
 				cursPosition = missile.position.tile;
 			}
 		}
@@ -802,6 +848,8 @@ void ResetCursorInfo()
 	}
 	pcursinvitem = -1;
 	pcursstashitem = StashStruct::EmptyCell;
+	pcursstoreitem = -1;
+	pcursstorebtn = -1;
 	PlayerUnderCursor = nullptr;
 	ShowUniqueItemInfoBox = false;
 	MainPanelFlag = false;
@@ -835,6 +883,9 @@ bool CheckPanelsAndFlags(Rectangle mainPanel)
 	}
 	if (IsStashOpen && GetLeftPanel().contains(MousePosition)) {
 		pcursstashitem = CheckStashHLight(MousePosition);
+	}
+	if (IsVisualStoreOpen && GetLeftPanel().contains(MousePosition)) {
+		pcursstoreitem = CheckVisualStoreHLight(MousePosition);
 	}
 	if (SpellbookFlag && GetRightPanel().contains(MousePosition)) {
 		return true;

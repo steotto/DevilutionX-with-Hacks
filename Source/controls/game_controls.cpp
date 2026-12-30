@@ -21,6 +21,7 @@
 #include "gamemenu.h"
 #include "gmenu.h"
 #include "options.h"
+#include "panels/quest_log.hpp"
 #include "panels/spell_list.hpp"
 #include "qol/stash.h"
 #include "stores.h"
@@ -181,6 +182,10 @@ bool GetGameAction(const SDL_Event &event, ControllerButtonEvent ctrlEvent, Game
 			if ((!VirtualGamepadState.primaryActionButton.isHeld && ControllerActionHeld == GameActionType_PRIMARY_ACTION)
 			    || (!VirtualGamepadState.secondaryActionButton.isHeld && ControllerActionHeld == GameActionType_SECONDARY_ACTION)
 			    || (!VirtualGamepadState.spellActionButton.isHeld && ControllerActionHeld == GameActionType_CAST_SPELL)) {
+				// Handle button release for visual store buttons
+				if (ControllerActionHeld == GameActionType_PRIMARY_ACTION) {
+					PerformPrimaryActionRelease();
+				}
 				ControllerActionHeld = GameActionType_NONE;
 				LastPlayerAction = PlayerActionType::None;
 			}
@@ -342,8 +347,15 @@ ControllerButton TranslateTo(GamepadLayout layout, ControllerButton button)
 	}
 }
 
-bool SkipsMovie(ControllerButtonEvent ctrlEvent)
+bool SkipsMovie(ControllerButtonEvent ctrlEvent, bool userCanClose)
 {
+	if (ctrlEvent.up)
+		return false;
+	// Movies that can't be closed with any input can still be skipped with Escape
+	// on a keyboard, so allow the gamepad buttons that open the game menu as well.
+	if (!userCanClose)
+		return IsAnyOf(ctrlEvent.button, ControllerButton_BUTTON_START, ControllerButton_BUTTON_BACK);
+
 	return IsAnyOf(ctrlEvent.button,
 	    ControllerButton_BUTTON_A,
 	    ControllerButton_BUTTON_B,
@@ -399,6 +411,13 @@ bool HandleControllerButtonEvent(const SDL_Event &event, const ControllerButtonE
 	if (ctrlEvent.up && !PadmapperActionNameTriggeredByButtonEvent(ctrlEvent).empty()) {
 		// Button press may have brought up a menu;
 		// don't confuse release of that button with intent to interact with the menu
+
+		// Handle visual store button release for physical gamepad
+		std::string_view actionName = PadmapperActionNameTriggeredByButtonEvent(ctrlEvent);
+		if (actionName == "PrimaryAction") {
+			PerformPrimaryActionRelease();
+		}
+
 		PadmapperRelease(ctrlEvent.button, /*invokeAction=*/true);
 		return true;
 	} else if (GetGameAction(event, ctrlEvent, &action)) {

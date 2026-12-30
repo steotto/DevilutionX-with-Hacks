@@ -1,6 +1,13 @@
+#include "platform/android/android.hpp"
+
 #include "init.hpp"
 #include "mpq/mpq_reader.hpp"
 
+#ifdef USE_SDL3
+#include <SDL3/SDL_system.h>
+#else
+#include <SDL.h>
+#endif
 #include <jni.h>
 
 namespace devilution {
@@ -8,12 +15,26 @@ namespace {
 
 bool AreExtraFontsOutOfDateForMpqPath(const char *mpqPath)
 {
-	int32_t error = 0;
-	std::optional<MpqArchive> archive = MpqArchive::Open(mpqPath, error);
-	return error == 0 && archive && AreExtraFontsOutOfDate(*archive);
+	std::expected<MpqArchive, std::string> archive = MpqArchive::Open(mpqPath);
+	return archive.has_value() && AreExtraFontsOutOfDate(*archive);
 }
 
 } // namespace
+
+void QuitAndroidApp()
+{
+#ifdef USE_SDL3
+	JNIEnv *env = static_cast<JNIEnv *>(SDL_GetAndroidJNIEnv());
+	jobject activity = static_cast<jobject>(SDL_GetAndroidActivity());
+#else
+	JNIEnv *env = static_cast<JNIEnv *>(SDL_AndroidGetJNIEnv());
+	jobject activity = static_cast<jobject>(SDL_AndroidGetActivity());
+#endif
+	jclass clazz = env->GetObjectClass(activity);
+	jmethodID quit = env->GetMethodID(clazz, "quit", "()V");
+	env->CallVoidMethod(activity, quit);
+}
+
 } // namespace devilution
 
 extern "C" {

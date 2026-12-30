@@ -16,7 +16,7 @@
 #include "utils/log.hpp"
 #include "utils/sdl_ptrs.h"
 
-#ifdef __IPHONEOS__
+#if defined(__IPHONEOS__) || (defined(USE_SDL3) && defined(SDL_PLATFORM_IOS))
 #include "platform/ios/ios_paths.h"
 #endif
 
@@ -106,8 +106,10 @@ const std::string &PrefPath()
 	if (!prefPath) {
 #if defined(__DJGPP__)
 		prefPath = std::string();
-#elif defined(__IPHONEOS__)
+#elif defined(__IPHONEOS__) || (defined(USE_SDL3) && defined(SDL_PLATFORM_IOS))
 		prefPath = FromSDL(IOSGetPrefPath());
+#elif defined(PSP) || defined(__wii__)
+		prefPath = BasePath();
 #elif defined(NXDK)
 		prefPath = NxdkGetPrefPath();
 #else
@@ -127,8 +129,10 @@ const std::string &ConfigPath()
 	if (!configPath) {
 #if defined(__DJGPP__)
 		configPath = std::string();
-#elif defined(__IPHONEOS__)
+#elif defined(__IPHONEOS__) || (defined(USE_SDL3) && defined(SDL_PLATFORM_IOS))
 		configPath = FromSDL(IOSGetPrefPath());
+#elif defined(PSP) || defined(__wii__)
+		configPath = BasePath();
 #elif defined(NXDK)
 		configPath = NxdkGetPrefPath();
 #else
@@ -151,8 +155,8 @@ const std::string &AssetsPath()
 #elif defined(NXDK)
 		assetsPath.emplace("D:\\assets\\");
 #elif defined(__3DS__) || defined(__SWITCH__)
-		assetsPath.emplace("romfs:/");
-#elif defined(__APPLE__) && defined(USE_SDL1)
+		assetsPath.emplace("romfs:/assets/");
+#elif defined(__APPLE__) && (defined(USE_SDL1) || defined(USE_SDL3))
 		// In `Info.plist` we have
 		//
 		//    <key>SDL_FILESYSTEM_BASE_DIR_TYPE</key>

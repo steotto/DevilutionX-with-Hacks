@@ -5,6 +5,7 @@
  */
 
 #include <cstdint>
+#include <expected>
 #include <optional>
 #include <string>
 #include <utility>
@@ -20,8 +21,6 @@
 #include <SDL.h>
 #endif
 
-#include <expected.hpp>
-
 #include "control/control.hpp"
 #include "controls/input.h"
 #include "engine/clx_sprite.hpp"
@@ -35,6 +34,7 @@
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
 #include "hwcursor.hpp"
+#include "levels/town_data.h"
 #include "loadsave.h"
 #include "multi.h"
 #include "pfile.h"
@@ -48,7 +48,8 @@
 #include "controls/touch/renderers.h"
 #endif
 
-#ifdef __DJGPP__
+// Emscripten: ASYNCIFY does not support unwinding across threads, so loading must happen on the main thread.
+#if defined(__EMSCRIPTEN__) || defined(__wii__)
 #define LOAD_ON_MAIN_THREAD
 #endif
 
@@ -103,6 +104,7 @@ Cutscenes PickCutscene(interface_mode uMsg)
 	case WM_DIABNEWGAME:
 		return CutStart;
 	case WM_DIABRETOWN:
+	case WM_DIABTOWNSWITCH:
 		return CutTown;
 	case WM_DIABNEXTLVL:
 	case WM_DIABPREVLVL:
@@ -134,12 +136,13 @@ Cutscenes PickCutscene(interface_mode uMsg)
 	}
 }
 
-void LoadCutsceneBackground(interface_mode uMsg)
+void LoadCutsceneBackground(interface_mode uMsg, uint8_t destinationTownId)
 {
 	const char *celPath;
 	const char *palPath;
 
-	switch (PickCutscene(uMsg)) {
+	const Cutscenes cutscene = PickCutscene(uMsg);
+	switch (cutscene) {
 	case CutStart:
 		ArtCutsceneWidescreen = LoadOptionalClx("gendata\\cutstartw.clx");
 		celPath = "gendata\\cutstart";
@@ -208,6 +211,22 @@ void LoadCutsceneBackground(interface_mode uMsg)
 		break;
 	}
 
+	// A town registered from Lua may bring its own loading screen.
+	std::string townCelPath;
+	std::string townPalPath;
+	if (cutscene == CutStart || cutscene == CutTown) {
+		const TownConfig *town = uMsg == WM_DIABTOWNSWITCH && GetTownRegistry().HasTown(destinationTownId)
+		    ? &GetTownRegistry().GetTown(destinationTownId)
+		    : GetCurrentTownConfig();
+		if (town != nullptr && !town->assets.loadingScreenPath.empty()) {
+			townCelPath = town->assets.loadingScreenPath;
+			townPalPath = townCelPath + ".pal";
+			celPath = townCelPath.c_str();
+			palPath = townPalPath.c_str();
+			ArtCutsceneWidescreen = LoadOptionalClx((townCelPath + "w.clx").c_str());
+		}
+	}
+
 	assert(!sgpBackCel);
 	sgpBackCel = LoadCel(celPath, 640);
 	LoadPalette(palPath);
@@ -229,7 +248,7 @@ void DrawCutsceneBackground()
 	SDL_FillSurfaceRect(out.surface, nullptr, 0);
 	if (ArtCutsceneWidescreen) {
 		const ClxSprite sprite = (*ArtCutsceneWidescreen)[0];
-		RenderClxSprite(out, sprite, { uiRectangle.position.x - (sprite.width() - uiRectangle.size.width) / 2, uiRectangle.position.y });
+		RenderClxSprite(out, sprite, { uiRectangle.position.x - ((sprite.width() - uiRectangle.size.width) / 2), uiRectangle.position.y });
 	}
 	ClxDraw(out, { uiRectangle.position.x, 480 - 1 + uiRectangle.position.y }, (*sgpBackCel)[0]);
 }
@@ -309,14 +328,14 @@ bool HandleProgressBarUpdate()
 	return true;
 }
 
-void DoLoad(interface_mode uMsg)
+void DoLoad(interface_mode uMsg, uint8_t destinationTownId)
 {
 	IncProgress();
 	sound_init();
 	IncProgress();
 
 	Player &myPlayer = *MyPlayer;
-	tl::expected<void, std::string> loadResult;
+	std::expected<void, std::string> loadResult;
 	switch (uMsg) {
 	case WM_DIABLOADGAME:
 		IncProgress(2);
@@ -462,8 +481,39 @@ void DoLoad(interface_mode uMsg)
 		loadResult = LoadGameLevel(false, ENTRY_MAIN);
 		if (loadResult.has_value()) IncProgress();
 		break;
+	case WM_DIABTOWNSWITCH: {
+		IncProgress();
+		if (!gbIsMultiplayer) {
+			pfile_save_level();
+		} else {
+			DeltaSaveLevel();
+		}
+		IncProgress();
+		FreeGameMem();
+		if (!GetTownRegistry().HasTown(destinationTownId)) {
+			LogError("WM_DIABTOWNSWITCH: unknown town id {}", destinationTownId);
+			loadResult = std::unexpected<std::string>("Unknown destination town");
+			break;
+		}
+		GetTownRegistry().SetCurrentTown(destinationTownId);
+
+		if (MyPlayer != nullptr)
+			MyPlayer->_pCurrentTownId = destinationTownId;
+
+		// Persist the current town on the hero without discarding the game save.
+		pfile_write_hero_only();
+
+		setlevel = false;
+		currlevel = 0;
+		leveltype = DTYPE_TOWN;
+		IncProgress();
+		loadResult = LoadGameLevel(false, ENTRY_TOWNSWITCH);
+		if (loadResult.has_value()) IncProgress();
+
+		break;
+	}
 	default:
-		loadResult = tl::make_unexpected<std::string>("Unknown progress mode");
+		loadResult = std::unexpected<std::string>("Unknown progress mode");
 		break;
 	}
 
@@ -570,6 +620,21 @@ void ProgressEventHandler(const SDL_Event &event, uint16_t modState)
 
 } // namespace
 
+void QueueTownSwitch(uint8_t townId)
+{
+	if (MyPlayer == nullptr)
+		return;
+
+	MyPlayer->_pInvincible = true;
+	SDL_Event event;
+	CustomEventToSdlEvent(event, WM_DIABTOWNSWITCH);
+	event.user.data1 = reinterpret_cast<void *>(static_cast<uintptr_t>(townId));
+	if (!SDLC_PushEvent(&event)) {
+		LogError("QueueTownSwitch: {}", SDL_GetError());
+		SDL_ClearError();
+	}
+}
+
 void RegisterCustomEvents()
 {
 #ifndef USE_SDL1
@@ -589,6 +654,7 @@ interface_mode GetCustomEvent(const SDL_Event &event)
 
 void CustomEventToSdlEvent(SDL_Event &event, interface_mode eventType)
 {
+	event = {};
 	event.type = CustomEventType;
 	event.user.code = static_cast<int>(eventType);
 }
@@ -610,8 +676,7 @@ void IncProgress(uint32_t steps)
 		return;
 	const uint32_t prevProgress = sgdwProgress;
 	sgdwProgress += ProgressStepSize * steps;
-	if (sgdwProgress > MaxProgress)
-		sgdwProgress = MaxProgress;
+	sgdwProgress = std::min(sgdwProgress, MaxProgress);
 	if (!HeadlessMode && sgdwProgress != prevProgress) {
 		SDL_Event event;
 		CustomEventToSdlEvent(event, WM_PROGRESS);
@@ -619,6 +684,11 @@ void IncProgress(uint32_t steps)
 			LogError("Failed to send WM_PROGRESS {}", SDL_GetError());
 			SDL_ClearError();
 		}
+#ifdef __DJGPP__
+		// On DOS, threading is cooperative, normally the event loop yeilds
+		// but we need to do so manually during loading.
+		SDL_Delay(15);
+#endif
 #ifdef LOAD_ON_MAIN_THREAD
 		HandleProgressBarUpdate();
 #endif
@@ -636,7 +706,7 @@ void CompleteProgress()
 	}
 }
 
-void ShowProgress(interface_mode uMsg)
+void ShowProgress(interface_mode uMsg, uint8_t destinationTownId)
 {
 	IsProgress = true;
 	gbSomebodyWonGameKludge = false;
@@ -666,7 +736,7 @@ void ShowProgress(interface_mode uMsg)
 
 		// Always load the background (even if we end up skipping rendering it).
 		// This is because the MPQ archive can only be read by a single thread at a time.
-		LoadCutsceneBackground(uMsg);
+		LoadCutsceneBackground(uMsg, destinationTownId);
 
 		// Save the palette at this point because the loading process may replace it.
 		ProgressEventHandlerState.palette = logical_palette;
@@ -675,14 +745,18 @@ void ShowProgress(interface_mode uMsg)
 	// Begin loading
 #ifdef LOAD_ON_MAIN_THREAD
 	const uint32_t start = SDL_GetTicks();
-	DoLoad(uMsg);
+	DoLoad(uMsg, destinationTownId);
 	LogVerbose("Loading finished in {}ms", SDL_GetTicks() - start);
 #else
-	static interface_mode loadTarget;
-	loadTarget = uMsg;
+	struct LoadTarget {
+		interface_mode mode;
+		uint8_t destinationTownId;
+	};
+	static LoadTarget loadTarget;
+	loadTarget = { uMsg, destinationTownId };
 	SdlThread loadThread = SdlThread([]() {
 		const uint32_t start = SDL_GetTicks();
-		DoLoad(loadTarget);
+		DoLoad(loadTarget.mode, loadTarget.destinationTownId);
 		LogVerbose("Load thread finished in {}ms", SDL_GetTicks() - start);
 	});
 	while (HandleProgressBarUpdate()) { }

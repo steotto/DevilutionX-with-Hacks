@@ -5,6 +5,10 @@
 #include <cstring>
 #include <optional>
 
+#ifdef PSP
+#include <algorithm>
+#endif
+
 #ifdef USE_SDL3
 #include <SDL3/SDL_error.h>
 #include <SDL3/SDL_pixels.h>
@@ -15,6 +19,7 @@
 
 #ifndef NOSOUND
 #include <SDL3/SDL_audio.h>
+#include <SDL3_mixer/SDL_mixer.h>
 #endif
 #else
 #include <SDL.h>
@@ -30,6 +35,7 @@
 #include "engine/assets.hpp"
 #include "engine/dx.h"
 #include "engine/palette.h"
+#include "engine/sound.h"
 #include "options.h"
 #include "utils/display.h"
 #include "utils/log.hpp"
@@ -42,6 +48,7 @@ namespace {
 #ifndef NOSOUND
 #ifdef USE_SDL3
 SDL_AudioStream *SVidAudioStream;
+SDL_AudioDeviceID SVidAudioDevice;
 bool SVidAutoStreamEnabled;
 #else
 std::optional<Aulib::Stream> SVidAudioStream;
@@ -72,6 +79,9 @@ SmackerHandle SVidHandle;
 std::unique_ptr<uint8_t[]> SVidFrameBuffer;
 SDLPaletteUniquePtr SVidPalette;
 SDLSurfaceUniquePtr SVidSurface;
+#if defined(PSP) && !defined(USE_SDL1)
+bool SVidPspRenderer = false;
+#endif
 
 // The end of the current frame (time in SMK time units from the start of the program).
 uint64_t SVidFrameEnd;
@@ -188,8 +198,8 @@ void UpdatePalette()
 	SDL_Color *colors = SVidPalette->colors;
 	for (unsigned i = 0; i < NumColors; ++i) {
 		colors[i].r = paletteData[i * 3];
-		colors[i].g = paletteData[i * 3 + 1];
-		colors[i].b = paletteData[i * 3 + 2];
+		colors[i].g = paletteData[(i * 3) + 1];
+		colors[i].b = paletteData[(i * 3) + 2];
 #ifndef USE_SDL1
 		colors[i].a = SDL_ALPHA_OPAQUE;
 #endif
@@ -219,7 +229,56 @@ void UpdatePalette()
 
 bool BlitFrame()
 {
+#if defined(PSP) && !defined(USE_SDL1)
+	if (SVidPspRenderer) {
+		// Convert only the source pixels into the existing 16-bit output surface.
+		// The PSP renderer scales the movie while the gameplay textures are idle.
+		SDL_Surface *outputSurface = GetOutputSurface();
+		SDL_Rect sourcePosition = { 0, 0, static_cast<int>(SVidWidth), static_cast<int>(SVidHeight) };
+		if (SDL_BlitSurface(SVidSurface.get(), nullptr, outputSurface, &sourcePosition) < 0)
+			ErrSdl();
+
+		const auto *pixels = static_cast<const uint8_t *>(outputSurface->pixels);
+		const int leftWidth = std::min<int>(SVidWidth, PspFirstTextureWidth);
+		const int rightWidth = static_cast<int>(SVidWidth) - leftWidth;
+		const SDL_Rect leftSource = { 0, 0, leftWidth, static_cast<int>(SVidHeight) };
+		const SDL_Rect rightSource = { 0, 0, rightWidth, static_cast<int>(SVidHeight) };
+		if (SDL_UpdateTexture(texture.get(), &leftSource, pixels, outputSurface->pitch) < 0)
+			ErrSdl();
+		if (rightWidth > 0) {
+			const auto *rightPixels = pixels + leftWidth * outputSurface->format->BytesPerPixel;
+			if (SDL_UpdateTexture(PspRightTexture.get(), &rightSource, rightPixels, outputSurface->pitch) < 0)
+				ErrSdl();
+		}
+
+		SDL_Rect destination;
+		if (IsLandscapeFit(SVidWidth, SVidHeight, PspScreenWidth, PspScreenHeight)) {
+			destination.w = PspScreenWidth;
+			destination.h = SVidHeight * PspScreenWidth / SVidWidth;
+		} else {
+			destination.w = SVidWidth * PspScreenHeight / SVidHeight;
+			destination.h = PspScreenHeight;
+		}
+		destination.x = (PspScreenWidth - destination.w) / 2;
+		destination.y = (PspScreenHeight - destination.h) / 2;
+
+		if (SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255) < 0 || SDL_RenderClear(renderer) < 0)
+			ErrSdl();
+		const int leftDestinationWidth = destination.w * leftWidth / SVidWidth;
+		const SDL_Rect leftDestination = { destination.x, destination.y, leftDestinationWidth, destination.h };
+		if (SDL_RenderCopy(renderer, texture.get(), &leftSource, &leftDestination) < 0)
+			ErrSdl();
+		if (rightWidth > 0) {
+			const SDL_Rect rightDestination = { destination.x + leftDestinationWidth, destination.y, destination.w - leftDestinationWidth, destination.h };
+			if (SDL_RenderCopy(renderer, PspRightTexture.get(), &rightSource, &rightDestination) < 0)
+				ErrSdl();
+		}
+		SDL_RenderPresent(renderer);
+		return true;
+	}
+#endif
 #ifndef USE_SDL1
+#ifndef PSP
 	if (renderer != nullptr) {
 		if (
 #ifdef USE_SDL3
@@ -232,6 +291,7 @@ bool BlitFrame()
 			return false;
 		}
 	} else
+#endif // PSP
 #endif
 	{
 		SDL_Surface *outputSurface = GetOutputSurface();
@@ -266,7 +326,7 @@ bool BlitFrame()
 		    || outputSurface->h == static_cast<int>(SVidHeight)) {
 			if (
 #ifdef USE_SDL3
-			    SDL_BlitSurface(SVidSurface.get(), nullptr, outputSurface, &outputRect)
+			    !SDL_BlitSurface(SVidSurface.get(), nullptr, outputSurface, &outputRect)
 #else
 			    SDL_BlitSurface(SVidSurface.get(), nullptr, outputSurface, &outputRect) <= -1
 #endif
@@ -313,9 +373,20 @@ void SVidInitAudioStream(const SmackerAudioInfo &audioInfo)
 		SVidAudioStream = nullptr;
 		return;
 	}
-	if (!SDL_BindAudioStream(CurrentAudioDeviceId, SVidAudioStream)) {
+	// We open our own audio device since the one created by SDL3_mixer isn't sufficient.
+	SVidAudioDevice = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, nullptr);
+	if (SVidAudioDevice == 0) {
+		LogError(LogCategory::Audio, "SDL_OpenAudioDevice (from SVidPlayBegin): {}", SDL_GetError());
+		SDL_ClearError();
+		SDL_DestroyAudioStream(SVidAudioStream);
+		SVidAudioStream = nullptr;
+		return;
+	}
+	if (!SDL_BindAudioStream(SVidAudioDevice, SVidAudioStream)) {
 		LogError(LogCategory::Audio, "SDL_BindAudioStream (from SVidPlayBegin): {}", SDL_GetError());
 		SDL_ClearError();
+		SDL_CloseAudioDevice(SVidAudioDevice);
+		SVidAudioDevice = 0;
 		SDL_DestroyAudioStream(SVidAudioStream);
 		SVidAudioStream = nullptr;
 		return;
@@ -380,7 +451,7 @@ bool SVidPlayBegin(const char *filename, int flags)
 			SVidAudioStream = std::nullopt;
 			SVidAudioDecoder = nullptr;
 		}
-		if (!SVidAudioStream->play()) {
+		if (SVidAudioStream && !SVidAudioStream->play()) {
 			LogError(LogCategory::Audio, "Aulib::Stream::play (from SVidPlayBegin): {}", SDL_GetError());
 			SVidAudioStream = std::nullopt;
 			SVidAudioDecoder = nullptr;
@@ -395,7 +466,17 @@ bool SVidPlayBegin(const char *filename, int flags)
 	SVidFrameLength = 100000 / static_cast<uint32_t>(Smacker_GetFrameRate(SVidHandle));
 	Smacker_GetFrameSize(SVidHandle, SVidWidth, SVidHeight);
 
+#if defined(PSP) && !defined(USE_SDL1)
+	// Reuse the split gameplay textures, which fit the PSP's 512-pixel limit.
+	SVidPspRenderer = renderer != nullptr && SVidWidth <= static_cast<uint32_t>(gnScreenWidth)
+	    && SVidHeight <= static_cast<uint32_t>(gnScreenHeight)
+	    && (SVidWidth <= PspFirstTextureWidth || PspRightTexture != nullptr);
+	if (SVidPspRenderer && SDL_RenderSetLogicalSize(renderer, PspScreenWidth, PspScreenHeight) < 0)
+		ErrSdl();
+#endif
+
 #ifndef USE_SDL1
+#ifndef PSP
 	if (renderer != nullptr) {
 		const int renderWidth = static_cast<int>(SVidWidth);
 		const int renderHeight = static_cast<int>(SVidHeight);
@@ -403,7 +484,7 @@ bool SVidPlayBegin(const char *filename, int flags)
 		if (
 #ifdef USE_SDL3
 		    !SDL_SetRenderLogicalPresentation(renderer, renderWidth, renderHeight,
-		        *GetOptions().Graphics.integerScaling ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_STRETCH)
+		        *GetOptions().Graphics.integerScaling ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX)
 #else
 		    SDL_RenderSetLogicalSize(renderer, renderWidth, renderHeight) <= -1
 #endif
@@ -415,11 +496,16 @@ bool SVidPlayBegin(const char *filename, int flags)
 	else {
 		const Size windowSize = { static_cast<int>(SVidWidth), static_cast<int>(SVidHeight) };
 		SDL_DisplayMode nearestDisplayMode = GetNearestDisplayMode(windowSize, DEVILUTIONX_DISPLAY_PIXELFORMAT);
+#ifdef USE_SDL3
+		if (!SDL_SetWindowFullscreenMode(ghMainWnd, &nearestDisplayMode)) {
+#else
 		if (SDL_SetWindowDisplayMode(ghMainWnd, &nearestDisplayMode) != 0) {
+#endif
 			ErrSdl();
 		}
 	}
 #endif
+#endif // PSP
 #else
 	TrySetVideoModeToSVidForSDL1();
 #endif
@@ -509,6 +595,10 @@ void SVidPlayEnd()
 #ifdef USE_SDL3
 		SDL_DestroyAudioStream(SVidAudioStream);
 		SVidAudioStream = nullptr;
+		if (SVidAudioDevice != 0) {
+			SDL_CloseAudioDevice(SVidAudioDevice);
+			SVidAudioDevice = 0;
+		}
 #else
 		SVidAudioStream = std::nullopt;
 		SVidAudioDecoder = nullptr;
@@ -524,13 +614,22 @@ void SVidPlayEnd()
 	SVidSurface = nullptr;
 	SVidFrameBuffer = nullptr;
 
+#if defined(PSP) && !defined(USE_SDL1)
+	if (SVidPspRenderer) {
+		SVidPspRenderer = false;
+		if (SDL_RenderSetLogicalSize(renderer, gnScreenWidth, gnScreenHeight) < 0)
+			ErrSdl();
+	}
+#endif
+
 #ifndef USE_SDL1
+#ifndef PSP
 	if (renderer != nullptr) {
 		texture = SDLWrap::CreateTexture(renderer, DEVILUTIONX_DISPLAY_TEXTURE_FORMAT, SDL_TEXTUREACCESS_STREAMING, gnScreenWidth, gnScreenHeight);
 		if (
 #ifdef USE_SDL3
 		    !SDL_SetRenderLogicalPresentation(renderer, gnScreenWidth, gnScreenHeight,
-		        *GetOptions().Graphics.integerScaling ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_STRETCH)
+		        *GetOptions().Graphics.integerScaling ? SDL_LOGICAL_PRESENTATION_INTEGER_SCALE : SDL_LOGICAL_PRESENTATION_LETTERBOX)
 #else
 		    SDL_RenderSetLogicalSize(renderer, gnScreenWidth, gnScreenHeight) <= -1
 #endif
@@ -542,11 +641,16 @@ void SVidPlayEnd()
 	else {
 		const Size windowSize = { static_cast<int>(gnScreenWidth), static_cast<int>(gnScreenHeight) };
 		SDL_DisplayMode nearestDisplayMode = GetNearestDisplayMode(windowSize, DEVILUTIONX_DISPLAY_PIXELFORMAT);
+#ifdef USE_SDL3
+		if (!SDL_SetWindowFullscreenMode(ghMainWnd, &nearestDisplayMode)) {
+#else
 		if (SDL_SetWindowDisplayMode(ghMainWnd, &nearestDisplayMode) != 0) {
+#endif
 			ErrSdl();
 		}
 	}
 #endif
+#endif // PSP
 #else
 	if (IsSVidVideoMode) {
 		SetVideoModeToPrimary(IsFullScreen(), gnScreenWidth, gnScreenHeight);

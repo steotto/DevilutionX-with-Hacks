@@ -1,14 +1,39 @@
 #pragma once
 
+#include <cstdint>
 #include <string_view>
 
 namespace devilution {
 
+struct Item;
+struct Player;
+struct Monster;
+
+namespace lua {
+
+void MonsterDataLoaded();
+void UniqueMonsterDataLoaded();
+void ItemDataLoaded();
+void UniqueItemDataLoaded();
+void PlayerDataLoaded();
+
+void StoreOpened(std::string_view name);
+
+void OnMonsterTakeDamage(const Monster *monster, int damage, int damageType);
+
+void OnPlayerGainExperience(const Player *player, uint32_t exp);
+void OnPlayerTakeDamage(const Player *player, int damage, int damageType);
+
 /**
- * @brief Triggers a Lua event by name.
- * This is a minimal header for code that only needs to trigger events.
+ * @brief Called when the local player uses an item.
+ * @return true if a handler cancelled the default use behaviour.
  */
-void LuaEvent(std::string_view name);
-void LuaEvent(std::string_view name, std::string_view arg);
+bool OnItemUse(const Player *player, const Item *item);
+
+void LoadModsComplete();
+void GameDrawComplete();
+void GameStart();
+
+} // namespace lua
 
 } // namespace devilution

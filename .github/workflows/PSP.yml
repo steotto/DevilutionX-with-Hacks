@@ -1,0 +1,69 @@
+---
+name: Sony PlayStation Portable
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+  pull_request:
+    types: [opened, synchronize]
+    paths-ignore:
+      - '*.md'
+      - 'docs/**'
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to build'
+        required: true
+        type: string
+  workflow_dispatch:
+
+concurrency:
+  group: Sony PlayStation Portable-${{ inputs.tag || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: ghcr.io/pspdev/pspdev:latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.tag }}
+
+      - name: Configure CMake
+        run: |
+          cmake \
+            -S . \
+            -B build \
+            -D CMAKE_BUILD_TYPE=RelWithDebInfo \
+            -D CMAKE_TOOLCHAIN_FILE=${PSPDEV}/psp/share/pspdev.cmake
+
+      - name: Build DevilutionX
+        run: cmake --build build -j$(nproc)
+
+      - name: Package
+        working-directory: build
+        run: cmake -E tar cf ../devilutionx-psp.zip --format=zip EBOOT.PBP assets mods
+
+      - name: Upload Package
+        if: ${{ !env.ACT }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: devilutionx-psp.zip
+          if-no-files-found: error
+          path: devilutionx-psp.zip
+
+      # Everything uploaded by a release build is attached to the release.
+      - name: Upload Debug Executable
+        if: ${{ !inputs.tag && !env.ACT }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: devilutionx-psp-debug
+          if-no-files-found: error
+          path: build/devilutionx-debug.elf

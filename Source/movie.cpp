@@ -21,6 +21,7 @@
 #include "engine/demomode.h"
 #include "engine/events.hpp"
 #include "engine/sound.h"
+#include "headless_mode.hpp"
 #include "hwcursor.hpp"
 #include "storm/storm_svid.h"
 #include "utils/display.h"
@@ -38,6 +39,11 @@ void play_movie(const char *pszMovie, bool userCanClose)
 	if (demo::IsRunning())
 		return;
 
+	// Video playback requires the SDL video subsystem, which HeadlessMode
+	// intentionally does not initialize.
+	if (HeadlessMode)
+		return;
+
 	movie_playing = true;
 
 	sound_disable_music(true);
@@ -52,13 +58,11 @@ void play_movie(const char *pszMovie, bool userCanClose)
 		uint16_t modState;
 		while (movie_playing) {
 			while (movie_playing && FetchMessage(&event, &modState)) {
-				if (userCanClose) {
-					for (const ControllerButtonEvent ctrlEvent : ToControllerButtonEvents(event)) {
-						if (!SkipsMovie(ctrlEvent))
-							continue;
-						movie_playing = false;
-						break;
-					}
+				for (const ControllerButtonEvent ctrlEvent : ToControllerButtonEvents(event)) {
+					if (!SkipsMovie(ctrlEvent, userCanClose))
+						continue;
+					movie_playing = false;
+					break;
 				}
 				switch (event.type) {
 				case SDL_EVENT_KEY_DOWN:

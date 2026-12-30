@@ -14,6 +14,7 @@
 #include "objects.h"
 #include "portal.h"
 #include "quests.h"
+#include "utils/attributes.h"
 
 namespace devilution {
 
@@ -371,6 +372,11 @@ enum _cmd_id : uint8_t {
 	//
 	// body (TCmd)
 	CMD_RETOWN,
+	// Travel to a different town (multi-town system).
+	//
+	// body (TCmdParam1):
+	//    uint16_t townId
+	CMD_TOWNTRAVEL,
 	// Cast spell with direction at target location (e.g. firewall).
 	//
 	// body (TCmdLocParam5):
@@ -703,6 +709,7 @@ struct TPktHdr {
 	uint8_t bstr;
 	uint8_t bmag;
 	uint8_t bdex;
+	uint8_t pdir;
 	uint16_t wCheck;
 	uint16_t wLen;
 };
@@ -713,7 +720,7 @@ struct TPkt {
 };
 #pragma pack(pop)
 
-extern uint8_t gbBufferMsgs;
+extern DVL_API_FOR_TEST uint8_t gbBufferMsgs;
 extern int dwRecCount;
 
 void PrepareItemForNetwork(const Item &item, TItem &messageItem);
@@ -758,6 +765,7 @@ void NetSendCmdChBeltItem(bool bHiPri, int beltIndex);
 void NetSendCmdDamage(bool bHiPri, const Player &player, uint32_t dwDam, DamageType damageType);
 void NetSendCmdMonDmg(bool bHiPri, uint16_t wMon, uint32_t dwDam);
 void NetSendCmdString(uint32_t pmask, const char *pszStr);
+void NetSendCmdTownTravel(uint32_t pmask, uint8_t townId);
 void delta_close_portal(const Player &player);
 bool ValidateCmdSize(size_t requiredCmdSize, size_t maxCmdSize, size_t playerId);
 size_t ParseCmd(uint8_t pnum, const TCmd *pCmd, size_t maxCmdSize);

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <string>
+#include <string_view>
 #include <utility>
 
 #ifdef USE_SDL3
@@ -97,7 +99,7 @@ const Rectangle &GetUIRectangle()
 
 namespace {
 
-#ifndef USE_SDL1
+#if !defined(USE_SDL1) && !defined(PSP)
 void CalculatePreferredWindowSize(int &width, int &height)
 {
 	SDL_DisplayMode mode;
@@ -106,6 +108,7 @@ void CalculatePreferredWindowSize(int &width, int &height)
 	SDL_DisplayID *displays = SDL_GetDisplays(&numDisplays);
 	if (numDisplays <= 0 || displays == nullptr) ErrSdl();
 	const SDL_DisplayMode *modePtr = SDL_GetDesktopDisplayMode(displays[0]);
+	SDL_free(displays);
 	if (modePtr == nullptr) ErrSdl();
 	mode = *modePtr;
 #else
@@ -117,9 +120,11 @@ void CalculatePreferredWindowSize(int &width, int &height)
 	}
 
 	if (*GetOptions().Graphics.integerScaling) {
-		const int factor = std::min(mode.w / width, mode.h / height);
-		width = mode.w / factor;
-		height = mode.h / factor;
+		// The factor would be 0 if the resolution exceeds the display, use the display's own resolution in that case.
+		const int factor = std::max(std::min(mode.w / width, mode.h / height), 1);
+		// The UI needs at least 640x480, even if the display is smaller than that.
+		width = std::max(mode.w / factor, 640);
+		height = std::max(mode.h / factor, 480);
 		return;
 	}
 
@@ -131,6 +136,70 @@ void CalculatePreferredWindowSize(int &width, int &height)
 	} else {
 		height = mode.h * width / mode.w;
 	}
+}
+#endif
+
+#ifndef USE_SDL1
+/**
+ * @brief Destroys the renderer so that the window surface can be used instead
+ */
+void FreeRenderer()
+{
+	if (renderer == nullptr)
+		return;
+
+#if defined(_WIN32) && !defined(NXDK)
+#ifdef USE_SDL3
+	const char *rendererName = SDL_GetRendererName(renderer);
+#else
+	SDL_RendererInfo rendererInfo {};
+	SDL_GetRendererInfo(renderer, &rendererInfo);
+	const char *rendererName = rendererInfo.name;
+#endif
+	const bool wasDirect3D = rendererName != nullptr && std::string_view(rendererName).starts_with("direct3d");
+#endif
+
+	texture.reset();
+#ifdef PSP
+	PspRightTexture.reset();
+#endif
+	RendererTextureSurface = nullptr;
+	SDL_DestroyRenderer(renderer);
+	renderer = nullptr;
+
+#if defined(_WIN32) && !defined(NXDK)
+	// The direct3d11 driver "poisons" the window so it can't be used by anything else afterwards.
+	// On Windows 11 the directx9 VSYNC timer doesn't get recreated properly if the window gets a new renderer later,
+	// see https://github.com/libsdl-org/SDL/issues/5099
+	if (wasDirect3D) {
+		const std::string title = SDL_GetWindowTitle(ghMainWnd);
+		const auto flags = SDL_GetWindowFlags(ghMainWnd);
+		Rectangle dimensions;
+
+		SDL_GetWindowPosition(ghMainWnd, &dimensions.position.x, &dimensions.position.y);
+		SDL_GetWindowSize(ghMainWnd, &dimensions.size.width, &dimensions.size.height);
+		SDL_DestroyWindow(ghMainWnd);
+
+#ifdef USE_SDL3
+		ghMainWnd = SDL_CreateWindow(title.c_str(), dimensions.size.width, dimensions.size.height, flags);
+		if (ghMainWnd == nullptr)
+			ErrSdl();
+		SDL_SetWindowPosition(ghMainWnd, dimensions.position.x, dimensions.position.y);
+		SDL_SetWindowMouseGrab(ghMainWnd, *GetOptions().Gameplay.grabInput);
+#else
+		ghMainWnd = SDL_CreateWindow(
+		    title.c_str(),
+		    dimensions.position.x,
+		    dimensions.position.y,
+		    dimensions.size.width,
+		    dimensions.size.height,
+		    flags);
+		if (ghMainWnd == nullptr)
+			ErrSdl();
+		SDL_SetWindowGrab(ghMainWnd, *GetOptions().Gameplay.grabInput ? SDL_TRUE : SDL_FALSE);
+#endif
+	}
+#endif
 }
 #endif
 
@@ -147,6 +216,12 @@ Size GetPreferredWindowSize()
 {
 	Size windowSize = forceResolution.width != 0 ? forceResolution : *GetOptions().Graphics.resolution;
 
+#ifdef PSP
+	// The window always matches the PSP screen.
+	// The selected resolution is the logical size that is scaled to fit it.
+	AdjustToScreenGeometry(windowSize == PspWidescreenLogicalSize ? PspWidescreenLogicalSize : PspStandardLogicalSize);
+	return { PspScreenWidth, PspScreenHeight };
+#else
 #ifndef USE_SDL1
 	if (*GetOptions().Graphics.upscale && *GetOptions().Graphics.fitToScreen) {
 		CalculatePreferredWindowSize(windowSize.width, windowSize.height);
@@ -154,6 +229,7 @@ Size GetPreferredWindowSize()
 #endif
 	AdjustToScreenGeometry(windowSize);
 	return windowSize;
+#endif
 }
 
 const auto OptionChangeHandlerResolution = (GetOptions().Graphics.resolution.SetValueChangedCallback(ResizeWindow), true);
@@ -184,6 +260,16 @@ void UpdateAvailableResolutions()
 	}
 #endif
 	GraphicsOptions &graphicsOptions = GetOptions().Graphics;
+
+#ifdef PSP
+	// The PSP's physical resolution never changes. Only expose the two
+	// supported logical viewports in the Resolution setting.
+	graphicsOptions.resolution.setAvailableResolutions({
+	    { PspStandardLogicalSize, "640x480 (4:3)" },
+	    { PspWidescreenLogicalSize, "848x480 (Widescreen)" },
+	});
+	return;
+#endif
 
 	std::vector<Size> sizes;
 	const float scaleFactor = GetDpiScalingFactor();
@@ -216,9 +302,9 @@ void UpdateAvailableResolutions()
 		if (mode.w < mode.h) {
 			std::swap(mode.w, mode.h);
 		}
-		sizes.emplace_back(Size {
+		sizes.emplace_back(
 		    static_cast<int>(mode.w * scaleFactor),
-		    static_cast<int>(mode.h * scaleFactor) });
+		    static_cast<int>(mode.h * scaleFactor));
 	}
 	supportsAnyResolution = *GetOptions().Graphics.upscale;
 #else
@@ -246,9 +332,9 @@ void UpdateAvailableResolutions()
 		for (const int commonHeight : commonHeights) {
 			if (commonHeight > height)
 				break;
-			sizes.emplace_back(Size { commonHeight * 4 / 3, commonHeight });
+			sizes.emplace_back(commonHeight * 4 / 3, commonHeight);
 			if (commonHeight * width % height == 0)
-				sizes.emplace_back(Size { commonHeight * width / height, commonHeight });
+				sizes.emplace_back(commonHeight * width / height, commonHeight);
 		}
 	}
 
@@ -257,10 +343,10 @@ void UpdateAvailableResolutions()
 	// Ensures that the ini specified resolution is present in resolution list even if it doesn't match a monitor resolution (for example if played in window mode)
 	sizes.push_back(configuredSize);
 	// Ensures that the platform's preferred default resolution is always present
-	sizes.emplace_back(Size { DEFAULT_WIDTH, DEFAULT_HEIGHT });
+	sizes.emplace_back(DEFAULT_WIDTH, DEFAULT_HEIGHT);
 	// Ensures that the vanilla Diablo resolution is present on systems that would support it
 	if (supportsAnyResolution)
-		sizes.emplace_back(Size { 640, 480 });
+		sizes.emplace_back(640, 480);
 
 #ifndef USE_SDL1
 	if (*graphicsOptions.fitToScreen) {
@@ -283,6 +369,11 @@ void UpdateAvailableResolutions()
 				size.width = size.height * mode.w / mode.h;
 		}
 	}
+#endif
+
+#ifndef __3DS__
+	// Only display compatible resolutions.
+	std::erase_if(sizes, [](const Size &s) { return s.width < 640 || s.height < 480; });
 #endif
 
 	// Sort by width then by height
@@ -319,6 +410,7 @@ const auto OptionChangeHandlerFitToScreen = (GetOptions().Graphics.fitToScreen.S
 #endif
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
+const auto OptionChangeHandlerUpscale = (GetOptions().Graphics.upscale.SetValueChangedCallback(ResizeWindowAndUpdateResolutionOptions), true);
 const auto OptionChangeHandlerScaleQuality = (GetOptions().Graphics.scaleQuality.SetValueChangedCallback(ReinitializeTexture), true);
 const auto OptionChangeHandlerIntegerScaling = (GetOptions().Graphics.integerScaling.SetValueChangedCallback(ReinitializeIntegerScale), true);
 const auto OptionChangeHandlerVSync = (GetOptions().Graphics.frameRateControl.SetValueChangedCallback(ReinitializeRenderer), true);
@@ -547,6 +639,9 @@ bool SpawnWindow(const char *lpWindowName)
 #if SDL_VERSION_ATLEAST(2, 0, 12) && !defined(USE_SDL3)
 	SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
 #endif
+#if defined(USE_SDL3) && defined(__DJGPP__)
+	SDL_SetHint(SDL_HINT_DOS_ALLOW_DIRECT_FRAMEBUFFER, "1");
+#endif
 
 	int initFlags = SDL_INIT_VIDEO | SDL_INIT_JOYSTICK;
 #ifndef NOSOUND
@@ -691,6 +786,10 @@ void ReinitializeTexture()
 {
 	if (texture)
 		texture.reset();
+#ifdef PSP
+	if (PspRightTexture)
+		PspRightTexture.reset();
+#endif
 
 	if (renderer == nullptr)
 		return;
@@ -707,7 +806,15 @@ void ReinitializeTexture()
 #else
 	auto quality = StrCat(static_cast<int>(*GetOptions().Graphics.scaleQuality));
 	SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, quality.c_str());
+#ifdef PSP
+	// The PSP GPU cannot use textures wider than 512 pixels, so wider screens use two textures.
+	const int firstTextureWidth = std::min<int>(gnScreenWidth, PspFirstTextureWidth);
+	texture = SDLWrap::CreateTexture(renderer, DEVILUTIONX_DISPLAY_TEXTURE_FORMAT, SDL_TEXTUREACCESS_STREAMING, firstTextureWidth, gnScreenHeight);
+	if (gnScreenWidth > PspFirstTextureWidth)
+		PspRightTexture = SDLWrap::CreateTexture(renderer, DEVILUTIONX_DISPLAY_TEXTURE_FORMAT, SDL_TEXTUREACCESS_STREAMING, gnScreenWidth - PspFirstTextureWidth, gnScreenHeight);
+#else
 	texture = SDLWrap::CreateTexture(renderer, DEVILUTIONX_DISPLAY_TEXTURE_FORMAT, SDL_TEXTUREACCESS_STREAMING, gnScreenWidth, gnScreenHeight);
+#endif
 #endif
 }
 
@@ -751,10 +858,18 @@ void ReinitializeRenderer()
 	if (*GetOptions().Graphics.upscale) {
 		// We don't recreate the renderer, because this can result in a freezing (not refreshing) rendering
 		if (renderer == nullptr) {
+#if defined(USE_SDL3) || SDL_VERSION_ATLEAST(2, 28, 0)
+			// A renderer can't be created while the window still has a surface from when upscaling was disabled
+			SDL_DestroyWindowSurface(ghMainWnd);
+#endif
 #ifdef USE_SDL3
 			renderer = SDL_CreateRenderer(ghMainWnd, nullptr);
 #else
+#ifdef PSP
+			renderer = SDL_CreateRenderer(ghMainWnd, -1, SDL_RENDERER_ACCELERATED);
+#else
 			renderer = SDL_CreateRenderer(ghMainWnd, -1, 0);
+#endif
 #endif
 			if (renderer == nullptr) {
 				ErrSdl();
@@ -784,6 +899,10 @@ void ReinitializeRenderer()
 		}
 #endif
 
+#ifdef PSP
+		// Do not keep both viewport sizes in memory during a menu change.
+		RendererTextureSurface = nullptr;
+#endif
 		ReinitializeTexture();
 
 #ifdef USE_SDL3
@@ -795,6 +914,8 @@ void ReinitializeRenderer()
 		RendererTextureSurface = SDLWrap::CreateRGBSurfaceWithFormat(0, gnScreenWidth, gnScreenHeight, SDL_BITSPERPIXEL(format), format);
 #endif
 	} else {
+		FreeRenderer();
+
 		Size windowSize = {};
 		SDL_GetWindowSize(ghMainWnd, &windowSize.width, &windowSize.height);
 		AdjustToScreenGeometry(windowSize);
@@ -819,7 +940,11 @@ void SetFullscreenMode()
 	// fullscreen mode so that the display mode only has to change once
 	if (*GetOptions().Graphics.fullscreen && !*GetOptions().Graphics.upscale) {
 		const Size windowSize = GetPreferredWindowSize();
+#if defined(DEVILUTIONX_DISPLAY_PIXELFORMAT)
+		const SDL_DisplayMode displayMode = GetNearestDisplayMode(windowSize, DEVILUTIONX_DISPLAY_PIXELFORMAT);
+#else
 		const SDL_DisplayMode displayMode = GetNearestDisplayMode(windowSize);
+#endif
 #ifdef USE_SDL3
 		if (!SDL_SetWindowFullscreenMode(ghMainWnd, &displayMode)) ErrSdl();
 #else
@@ -863,7 +988,11 @@ void ResizeWindow()
 	// For "true fullscreen" windows, the window resizes automatically based on the display mode
 	const bool trueFullscreen = *GetOptions().Graphics.fullscreen && !*GetOptions().Graphics.upscale;
 	if (trueFullscreen) {
+#if defined(DEVILUTIONX_DISPLAY_PIXELFORMAT)
+		const SDL_DisplayMode displayMode = GetNearestDisplayMode(windowSize, DEVILUTIONX_DISPLAY_PIXELFORMAT);
+#else
 		const SDL_DisplayMode displayMode = GetNearestDisplayMode(windowSize);
+#endif
 #ifdef USE_SDL3
 		if (!SDL_SetWindowFullscreenMode(ghMainWnd, &displayMode)) ErrSdl();
 #else
@@ -873,6 +1002,10 @@ void ResizeWindow()
 
 	// Handle switching between "fake fullscreen" and "true fullscreen" when upscale is toggled
 	const bool upscaleChanged = *GetOptions().Graphics.upscale != (renderer != nullptr);
+#ifdef USE_SDL3
+	// Go back to using the desktop resolution when in fullscreen
+	if (upscaleChanged && *GetOptions().Graphics.upscale && !SDL_SetWindowFullscreenMode(ghMainWnd, nullptr)) ErrSdl();
+#endif
 	if (upscaleChanged && *GetOptions().Graphics.fullscreen) {
 #ifdef USE_SDL3
 		if (!SDL_SetWindowFullscreen(ghMainWnd, *GetOptions().Graphics.fullscreen)) ErrSdl();

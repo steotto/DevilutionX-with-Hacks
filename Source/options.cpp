@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <expected>
 #include <functional>
 #include <iterator>
 #include <optional>
@@ -26,8 +27,6 @@
 #include <SDL_version.h>
 #endif
 
-#include <expected.hpp>
-#include <fmt/format.h>
 #include <function_ref.hpp>
 #include <magic_enum/magic_enum.hpp>
 
@@ -41,6 +40,7 @@
 #include "quick_messages.hpp"
 #include "utils/algorithm/container.hpp"
 #include "utils/file_util.h"
+#include "utils/format.hpp"
 #include "utils/ini.hpp"
 #include "utils/language.h"
 #include "utils/log.hpp"
@@ -50,6 +50,10 @@
 #include "utils/str_cat.hpp"
 #include "utils/str_split.hpp"
 #include "utils/utf8.hpp"
+
+#ifdef PSP
+#include "utils/str_case.hpp"
+#endif
 
 namespace devilution {
 
@@ -77,7 +81,7 @@ void DiscoverMods()
 	std::unordered_set<std::string> modNames = { "clock", "adria_refills_mana", "Floating Numbers - Damage", "Floating Numbers - XP" };
 
 	if (HaveHellfire()) {
-		modNames.insert("Hellfire");
+		modNames.insert("hf");
 	}
 
 	// Check if the mods directory exists.
@@ -90,6 +94,13 @@ void DiscoverMods()
 			if (!FileExists(modScriptPath.c_str()))
 				continue;
 
+#ifdef PSP
+			// The PSP may list the `hf` mod directory as `HF`.
+			if (AsciiStrToLower(modFolder) == "hf") {
+				modNames.insert("hf");
+				continue;
+			}
+#endif
 			modNames.insert(modFolder);
 		}
 
@@ -120,7 +131,13 @@ void DiscoverMods()
 
 std::optional<Ini> ini;
 
-#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1)
+#if defined(__ANDROID__) || defined(__APPLE__) || defined(__EMSCRIPTEN__) || defined(__DJGPP__) || defined(PSP)
+constexpr OptionEntryFlags OnlyIfNoImplicitRenderer = OptionEntryFlags::Invisible;
+#else
+constexpr OptionEntryFlags OnlyIfNoImplicitRenderer = OptionEntryFlags::None;
+#endif
+
+#if (defined(__ANDROID__) && !defined(TERMUX)) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1)
 constexpr OptionEntryFlags OnlyIfSupportsWindowed = OptionEntryFlags::Invisible;
 #else
 constexpr OptionEntryFlags OnlyIfSupportsWindowed = OptionEntryFlags::None;
@@ -159,7 +176,7 @@ void LoadIni()
 		}
 		std::fclose(file);
 	}
-	tl::expected<Ini, std::string> result = Ini::parse(std::string_view(buffer.data(), buffer.size()));
+	std::expected<Ini, std::string> result = Ini::parse(std::string_view(buffer.data(), buffer.size()));
 	if (!result.has_value()) app_fatal(result.error());
 	ini.emplace(std::move(result).value());
 }
@@ -187,8 +204,9 @@ void SaveIni()
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 bool HardwareCursorDefault()
 {
-#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1)
+#if defined(__ANDROID__) || (defined(TARGET_OS_IPHONE) && TARGET_OS_IPHONE == 1) || defined(__EMSCRIPTEN__)
 	// See https://github.com/diasurgical/devilutionX/issues/2502
+	// Emscripten: Software cursor works better in browsers
 	return false;
 #else
 	return HardwareCursorSupported();
@@ -453,19 +471,34 @@ std::vector<OptionEntryBase *> GameModeOptions::GetEntries()
 
 StartUpOptions::StartUpOptions()
     : OptionCategoryBase("StartUp", N_("Start Up"), N_("Start Up Settings"))
-    , diabloIntro("Diablo Intro", OptionEntryFlags::OnlyDiablo, N_("Intro"), N_("Shown Intro cinematic."), StartUpIntro::Once,
+    , diabloIntro("Diablo Intro", OptionEntryFlags::OnlyDiablo, N_("Intro"), N_("Shown Intro cinematic."),
+#ifdef PSP
+          StartUpIntro::Off,
+#else
+          StartUpIntro::Once,
+#endif
           {
               { StartUpIntro::Off, N_("OFF") },
               // Once is missing, because we want to hide it from UI-Settings.
               { StartUpIntro::On, N_("ON") },
           })
-    , hellfireIntro("Hellfire Intro", OptionEntryFlags::OnlyHellfire, N_("Intro"), N_("Shown Intro cinematic."), StartUpIntro::Once,
+    , hellfireIntro("Hellfire Intro", OptionEntryFlags::OnlyHellfire, N_("Intro"), N_("Shown Intro cinematic."),
+#ifdef PSP
+          StartUpIntro::Off,
+#else
+          StartUpIntro::Once,
+#endif
           {
               { StartUpIntro::Off, N_("OFF") },
               // Once is missing, because we want to hide it from UI-Settings.
               { StartUpIntro::On, N_("ON") },
           })
-    , splash("Splash", OptionEntryFlags::None, N_("Splash"), N_("Shown splash screen."), StartUpSplash::LogoAndTitleDialog,
+    , splash("Splash", OptionEntryFlags::None, N_("Splash"), N_("Shown splash screen."),
+#ifdef PSP
+          StartUpSplash::TitleDialog,
+#else
+          StartUpSplash::LogoAndTitleDialog,
+#endif
           {
               { StartUpSplash::LogoAndTitleDialog, N_("Logo and Title Screen") },
               { StartUpSplash::TitleDialog, N_("Title Screen") },
@@ -513,6 +546,7 @@ std::vector<OptionEntryBase *> HellfireOptions::GetEntries()
 AudioOptions::AudioOptions()
     : OptionCategoryBase("Audio", N_("Audio"), N_("Audio Settings"))
     , soundVolume("Sound Volume", OptionEntryFlags::Invisible, "Sound Volume", "Movie and SFX volume.", VOLUME_MAX)
+    , audioCuesVolume("Audio Cues Volume", OptionEntryFlags::Invisible, "Audio Cues Volume", "Navigation audio cues volume.", VOLUME_MAX)
     , musicVolume("Music Volume", OptionEntryFlags::Invisible, "Music Volume", "Music Volume.", VOLUME_MAX)
     , walkingSound("Walking Sound", OptionEntryFlags::None, N_("Walking Sound"), N_("Player emits sound when walking."), true)
     , autoEquipSound("Auto Equip Sound", OptionEntryFlags::None, N_("Auto Equip Sound"), N_("Automatically equipping items on pickup emits the equipment sound."), false)
@@ -528,6 +562,7 @@ std::vector<OptionEntryBase *> AudioOptions::GetEntries()
 	// clang-format off
 	return {
 		&soundVolume,
+		&audioCuesVolume,
 		&musicVolume,
 		&walkingSound,
 		&autoEquipSound,
@@ -551,6 +586,11 @@ OptionEntryResolution::OptionEntryResolution()
 void OptionEntryResolution::LoadFromIni(std::string_view category)
 {
 	size_ = { ini->getInt(category, "Width", DEFAULT_WIDTH), ini->getInt(category, "Height", DEFAULT_HEIGHT) };
+#ifdef PSP
+	// Only the two PSP resolutions are supported.
+	if (size_ != PspWidescreenLogicalSize)
+		size_ = PspStandardLogicalSize;
+#endif
 }
 void OptionEntryResolution::SaveToIni(std::string_view category) const
 {
@@ -739,10 +779,16 @@ SDL_AudioDeviceID OptionEntryAudioDevice::id() const
 
 GraphicsOptions::GraphicsOptions()
     : OptionCategoryBase("Graphics", N_("Graphics"), N_("Graphics Settings"))
-    , fullscreen("Fullscreen", OnlyIfSupportsWindowed | OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Fullscreen"), N_("Display the game in windowed or fullscreen mode."), true)
+    , fullscreen("Fullscreen", OnlyIfSupportsWindowed | OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Fullscreen"), N_("Display the game in windowed or fullscreen mode."),
+#ifdef __EMSCRIPTEN__
+          false // Default to windowed mode for browser
+#else
+          true
+#endif
+          )
 #if !defined(USE_SDL1) || defined(__3DS__)
     , fitToScreen("Fit to Screen", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Fit to Screen"), N_("Automatically adjust the game window to your current desktop screen aspect ratio and resolution."),
-#ifdef __DJGPP__
+#if defined(__DJGPP__) || defined(__EMSCRIPTEN__)
           false
 #else
           true
@@ -750,14 +796,19 @@ GraphicsOptions::GraphicsOptions()
           )
 #endif
 #ifndef USE_SDL1
-    , upscale("Upscale", OptionEntryFlags::Invisible | OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Upscale"), N_("Enables image scaling from the game resolution to your monitor resolution. Prevents changing the monitor resolution and allows window resizing."),
+    , upscale("Upscale", OnlyIfNoImplicitRenderer | OptionEntryFlags::CantChangeInGame | OptionEntryFlags::RecreateUI, N_("Upscale"), N_("Enables image scaling from the game resolution to your monitor resolution. Prevents changing the monitor resolution and allows window resizing."),
 #if defined(NXDK) || defined(__DJGPP__)
           false
 #else
           true
 #endif
           )
-    , scaleQuality("Scaling Quality", OptionEntryFlags::None, N_("Scaling Quality"), N_("Enables optional filters to the output image when upscaling."), ScalingQuality::AnisotropicFiltering,
+    , scaleQuality("Scaling Quality", OptionEntryFlags::None, N_("Scaling Quality"), N_("Enables optional filters to the output image when upscaling."),
+#ifdef PSP
+          ScalingQuality::BilinearFiltering,
+#else
+          ScalingQuality::AnisotropicFiltering,
+#endif
           {
               { ScalingQuality::NearestPixel, N_("Nearest Pixel") },
               { ScalingQuality::BilinearFiltering, N_("Bilinear") },
@@ -787,7 +838,13 @@ GraphicsOptions::GraphicsOptions()
               { FrameRateControl::CPUSleep, N_("Limit FPS") },
           })
     , brightness("Brightness Correction", OptionEntryFlags::Invisible, "Brightness Correction", "Brightness correction level.", 0)
-    , zoom("Zoom", OptionEntryFlags::None, N_("Zoom"), N_("Zoom on when enabled."), false)
+    , zoom("Zoom", OptionEntryFlags::None, N_("Zoom"), N_("Zoom on when enabled."),
+#ifdef PSP
+          true
+#else
+          false
+#endif
+          )
     , perPixelLighting("Per-pixel Lighting", OptionEntryFlags::None, N_("Per-pixel Lighting"), N_("Subtile lighting for smoother light gradients."), DEFAULT_PER_PIXEL_LIGHTING)
     , colorCycling("Color Cycling", OptionEntryFlags::None, N_("Color Cycling"), N_("Color cycling effect used for water, lava, and acid animation."), true)
     , alternateNestArt("Alternate nest art", OptionEntryFlags::OnlyHellfire | OptionEntryFlags::CantChangeInGame, N_("Alternate nest art"), N_("The game will use an alternative palette for Hellfire’s nest tileset."), false)
@@ -844,10 +901,15 @@ GameplayOptions::GameplayOptions()
     , testBard("Test Bard", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Test Bard"), N_("Force the Bard character type to appear in the hero selection menu."), false)
     , testBarbarian("Test Barbarian", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Test Barbarian"), N_("Force the Barbarian character type to appear in the hero selection menu."), false)
     , experienceBar("Experience Bar", OptionEntryFlags::None, N_("Experience Bar"), N_("Experience Bar is added to the UI at the bottom of the screen."), false)
-    , showItemGraphicsInStores("Show Item Graphics in Stores", OptionEntryFlags::None, N_("Show Item Graphics in Stores"), N_("Show item graphics to the left of item descriptions in store menus."), false)
     , showHealthValues("Show health values", OptionEntryFlags::None, N_("Show health values"), N_("Displays current / max health value on health globe."), false)
     , showManaValues("Show mana values", OptionEntryFlags::None, N_("Show mana values"), N_("Displays current / max mana value on mana globe."), false)
-    , showMultiplayerPartyInfo("Show Multiplayer Party Information", OptionEntryFlags::CantChangeInMultiPlayer, N_("Show Party Information"), N_("Displays the health and mana of all connected multiplayer party members."), false)
+    , showMultiplayerPartyInfo("Show Multiplayer Party Information", OptionEntryFlags::CantChangeInMultiPlayer, N_("Show Party Information"), N_("Displays the health and mana of all connected multiplayer party members."), PartyPortraits::Disabled,
+          {
+              { PartyPortraits::Disabled, N_("Disabled") },
+              { PartyPortraits::Players, N_("Players") },
+              { PartyPortraits::Summons, N_("Summons") },
+              { PartyPortraits::PlayersAndSummons, N_("Players and summons") },
+          })
     , enemyHealthBar("Enemy Health Bar", OptionEntryFlags::None, N_("Enemy Health Bar"), N_("Enemy Health Bar is displayed at the top of the screen."), false)
     , floatingInfoBox("Floating Item Info Box", OptionEntryFlags::None, N_("Floating Item Info Box"), N_("Displays item info in a floating box when hovering over an item."), false)
     , autoGoldPickup("Auto Gold Pickup", OptionEntryFlags::None, N_("Auto Gold Pickup"), N_("Gold is automatically collected when in close proximity to the player."), false)
@@ -871,6 +933,12 @@ GameplayOptions::GameplayOptions()
     , numFullManaPotionPickup("Full Mana Potion Pickup", OptionEntryFlags::None, N_("Full Mana Potion Pickup"), N_("Number of Full Mana potions to pick up automatically."), 0, { 0, 1, 2, 4, 8, 16 })
     , numRejuPotionPickup("Rejuvenation Potion Pickup", OptionEntryFlags::None, N_("Rejuvenation Potion Pickup"), N_("Number of Rejuvenation potions to pick up automatically."), 0, { 0, 1, 2, 4, 8, 16 })
     , numFullRejuPotionPickup("Full Rejuvenation Potion Pickup", OptionEntryFlags::None, N_("Full Rejuvenation Potion Pickup"), N_("Number of Full Rejuvenation potions to pick up automatically."), 0, { 0, 1, 2, 4, 8, 16 })
+    , storeUi("Store UI", OptionEntryFlags::None, N_("Store UI"), N_("User interface for stores"), StoreUi::Text,
+          {
+              { StoreUi::Text, N_("Text-only list") },
+              { StoreUi::ListWithItemGraphics, N_("List with item graphics") },
+              { StoreUi::VisualGrid, N_("Visual grid") },
+          })
     , skipLoadingScreenThresholdMs("Skip loading screen threshold, ms", OptionEntryFlags::Invisible, "", "", 1000)
     , automapType("Automap Type", OptionEntryFlags::Invisible, "", "", AutomapType::Opaque)
 {
@@ -890,12 +958,12 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 		&testBard,
 		&testBarbarian,
 		&experienceBar,
-		&showItemGraphicsInStores,
+		&floatingInfoBox,
+		&storeUi,
 		&showHealthValues,
 		&showManaValues,
 		&showMultiplayerPartyInfo,
 		&enemyHealthBar,
-		&floatingInfoBox,
 		&showMonsterType,
 		&showItemLabels,
 		&autoRefillBelt,
@@ -984,7 +1052,14 @@ void OptionEntryLanguageCode::LoadFromIni(std::string_view category)
 		}
 	}
 
-	LogVerbose("Found user preferred locales: {}", fmt::join(locales, ", "));
+	if (IsLogLevel(defaultCategory, SDL_LOG_PRIORITY_VERBOSE)) {
+		std::string joinedLocales;
+		for (const std::string &locale : locales) {
+			if (!joinedLocales.empty()) joinedLocales.append(", ");
+			joinedLocales.append(locale);
+		}
+		LogVerbose("Found user preferred locales: {}", joinedLocales);
+	}
 
 	for (const auto &locale : locales) {
 		LogVerbose("Trying to load translation: {}", locale);
@@ -1025,12 +1100,14 @@ void OptionEntryLanguageCode::CheckLanguagesAreInitialized() const
 	languages.emplace_back("fi", "Suomi");
 	languages.emplace_back("sv", "Svenska");
 	languages.emplace_back("tr", "Türkçe");
+	languages.emplace_back("tt", "Татарча");
 	languages.emplace_back("cs", "Čeština");
 	languages.emplace_back("el", "Ελληνικά");
 	languages.emplace_back("be", "беларуская");
 	languages.emplace_back("bg", "Български");
 	languages.emplace_back("ru", "Русский");
 	languages.emplace_back("uk", "Українська");
+	languages.emplace_back("he", "עברית");
 
 	if (haveExtraFonts) {
 		languages.emplace_back("ja", "日本語");
@@ -1169,7 +1246,7 @@ KeymapperOptions::Action::Action(std::string_view key, const char *name, const c
     , dynamicIndex(index)
 {
 	if (index != 0) {
-		dynamicKey = fmt::format(fmt::runtime(std::string_view(key.data(), key.size())), index);
+		dynamicKey = FormatRuntime(std::string_view(key.data(), key.size()), index);
 		this->key = dynamicKey;
 	}
 }
@@ -1178,7 +1255,7 @@ std::string_view KeymapperOptions::Action::GetName() const
 {
 	if (dynamicIndex == 0)
 		return _(name);
-	dynamicName = fmt::format(fmt::runtime(_(name)), dynamicIndex);
+	dynamicName = FormatRuntime(_(name), dynamicIndex);
 	return dynamicName;
 }
 
@@ -1347,7 +1424,7 @@ PadmapperOptions::Action::Action(std::string_view key, const char *name, const c
     , dynamicIndex(index)
 {
 	if (index != 0) {
-		dynamicKey = fmt::format(fmt::runtime(std::string_view(key.data(), key.size())), index);
+		dynamicKey = FormatRuntime(std::string_view(key.data(), key.size()), index);
 		this->key = dynamicKey;
 	}
 }
@@ -1356,7 +1433,7 @@ std::string_view PadmapperOptions::Action::GetName() const
 {
 	if (dynamicIndex == 0)
 		return _(name);
-	dynamicName = fmt::format(fmt::runtime(_(name)), dynamicIndex);
+	dynamicName = FormatRuntime(_(name), dynamicIndex);
 	return dynamicName;
 }
 
@@ -1452,16 +1529,10 @@ void PadmapperOptions::Action::UpdateValueDescription() const
 
 std::string_view PadmapperOptions::Action::Shorten(std::string_view buttonName) const
 {
-	size_t index = 0;
-	size_t chars = 0;
-	while (index < buttonName.size()) {
-		if (!IsTrailUtf8CodeUnit(buttonName[index]))
-			chars++;
-		if (chars == 3)
-			break;
-		index++;
-	}
-	return std::string_view(buttonName.data(), index);
+	auto it = Utf8CodePoints(buttonName).begin();
+	const auto end = Utf8CodePoints(buttonName).end();
+	for (int i = 0; i < 3 && it != end; ++i, ++it) { }
+	return { buttonName.data(), static_cast<size_t>(it.data() - buttonName.data()) };
 }
 
 std::string_view PadmapperOptions::Action::GetValueDescription() const
@@ -1606,7 +1677,7 @@ void ModOptions::RemoveModEntry(const std::string &modName)
 void ModOptions::SetHellfireEnabled(bool enableHellfire)
 {
 	for (auto &modEntry : GetModEntries()) {
-		if (modEntry.name == "Hellfire") {
+		if (modEntry.name == "hf") {
 			modEntry.enabled.SetValue(enableHellfire);
 			break;
 		}
@@ -1628,9 +1699,35 @@ std::forward_list<ModOptions::ModEntry> &ModOptions::GetModEntries()
 	return newModEntries;
 }
 
+namespace {
+// The description shown in the mod settings panel. Prefer the manifest's own description;
+// otherwise synthesise one from whatever metadata the manifest provides (version, author).
+std::string BuildModDescription(const ModManifest &manifest)
+{
+	if (!manifest.description.empty())
+		return manifest.description;
+	const bool hasVersion = !manifest.version.empty();
+	const bool hasAuthor = !manifest.author.empty();
+	if (hasVersion && hasAuthor)
+		return FormatRuntime(_("Version {:s} by {:s}"), manifest.version, manifest.author);
+	if (hasVersion)
+		return FormatRuntime(_("Version {:s}"), manifest.version);
+	if (hasAuthor)
+		return FormatRuntime(_("By {:s}"), manifest.author);
+	return {};
+}
+} // namespace
+
 ModOptions::ModEntry::ModEntry(std::string_view name)
+    : ModEntry(name, ReadModManifestByName(name))
+{
+}
+
+ModOptions::ModEntry::ModEntry(std::string_view name, const ModManifest &manifest)
     : name(name)
-    , enabled(this->name, OptionEntryFlags::RecreateUI, this->name.c_str(), "", false)
+    , displayName(manifest.name.empty() ? std::string(name) : manifest.name)
+    , description(BuildModDescription(manifest))
+    , enabled(this->name, OptionEntryFlags::RecreateUI, this->displayName.c_str(), this->description.c_str(), false)
 {
 }
 

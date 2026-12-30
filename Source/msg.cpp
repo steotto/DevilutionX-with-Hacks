@@ -8,6 +8,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdint>
+#include <format>
 #include <list>
 #include <memory>
 
@@ -18,7 +19,6 @@
 #endif
 
 #include <ankerl/unordered_dense.h>
-#include <fmt/format.h>
 
 #if !defined(UNPACKED_MPQS) || !defined(UNPACKED_SAVES) || !defined(NONET)
 #define USE_PKWARE
@@ -34,9 +34,11 @@
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
 #include "gamemenu.h"
+#include "interfac.h"
 #include "items/validation.h"
 #include "levels/crypt.h"
 #include "levels/town.h"
+#include "levels/town_data.h"
 #include "levels/trigs.h"
 #include "lighting.h"
 #include "missiles.h"
@@ -48,6 +50,7 @@
 #include "pack.h"
 #include "pfile.h"
 #include "player.h"
+#include "players/validation.hpp"
 #include "plrmsg.h"
 #include "portals/validation.hpp"
 #include "quests/validation.hpp"
@@ -57,6 +60,7 @@
 #include "tmsg.h"
 #include "towners.h"
 #include "utils/endian_swap.hpp"
+#include "utils/format.hpp"
 #include "utils/is_of.hpp"
 #include "utils/language.h"
 #include "utils/str_cat.hpp"
@@ -85,7 +89,7 @@ namespace devilution {
 
 void EventFailedPacket(const char *playerName)
 {
-	const std::string message = fmt::format("Player '{}' sent an invalid packet.", playerName);
+	const std::string message = std::format("Player '{}' sent an invalid packet.", playerName);
 	EventPlrMsg(message);
 }
 
@@ -233,8 +237,10 @@ struct DSpawnedMonster {
 	int16_t golemSpellLevel;
 };
 
+constexpr int MaxDeltaItems = MAXITEMS * 2;
+
 struct DLevel {
-	TCmdPItem item[MAXITEMS];
+	TCmdPItem item[MaxDeltaItems];
 	ankerl::unordered_dense::map<WorldTilePosition, DObjectStr> object;
 	ankerl::unordered_dense::map<size_t, DSpawnedMonster> spawnedMonsters;
 	DMonsterStr monster[MaxMonsters];
@@ -283,14 +289,14 @@ uint8_t sbLastCmd;
 /**
  * @brief buffer used to receive level deltas, size is the worst expected case assuming every object on a level was touched
  */
-std::byte sgRecvBuf[1U                                             /* marker byte, always 0 */
-    + sizeof(uint8_t)                                              /* level id */
-    + sizeof(DLevel::item)                                         /* items spawned during dungeon generation which have been picked up, and items dropped by a player during a game */
-    + sizeof(uint8_t)                                              /* count of object interactions which caused a state change since dungeon generation */
-    + (sizeof(WorldTilePosition) + sizeof(_cmd_id)) * MAXOBJECTS   /* location/action pairs for the object interactions */
-    + sizeof(DLevel::monster)                                      /* latest monster state */
-    + sizeof(uint16_t)                                             /* spawned monster count */
-    + (sizeof(uint16_t) + sizeof(DSpawnedMonster)) * MaxMonsters]; /* spawned monsters */
+std::byte sgRecvBuf[1U                                               /* marker byte, always 0 */
+    + sizeof(uint8_t)                                                /* level id */
+    + sizeof(DLevel::item)                                           /* items spawned during dungeon generation which have been picked up, and items dropped by a player during a game */
+    + sizeof(uint8_t)                                                /* count of object interactions which caused a state change since dungeon generation */
+    + ((sizeof(WorldTilePosition) + sizeof(_cmd_id)) * MAXOBJECTS)   /* location/action pairs for the object interactions */
+    + sizeof(DLevel::monster)                                        /* latest monster state */
+    + sizeof(uint16_t)                                               /* spawned monster count */
+    + ((sizeof(uint16_t) + sizeof(DSpawnedMonster)) * MaxMonsters)]; /* spawned monsters */
 
 _cmd_id sgbRecvCmd;
 ankerl::unordered_dense::map<uint8_t, LocalLevel> LocalLevels;
@@ -317,7 +323,7 @@ bool IsPortalDeltaValid(const DPortal &portal)
 
 bool IsQuestDeltaValid(quest_id qidx, const MultiQuests &quest)
 {
-	return IsQuestDeltaValid(qidx, quest.qstate, quest.qlog, quest.qmsg);
+	return IsQuestDeltaValid(qidx, quest.qstate, quest.qlog, Swap16LE(quest.qmsg));
 }
 
 uint8_t GetLevelForMultiplayer(uint8_t level, bool isSetLevel)
@@ -452,6 +458,13 @@ void PrePacket()
 				return;
 			}
 
+			if (IsNoneOf(cmdId, CMD_SEND_PLRINFO, CMD_ACK_PLRINFO)) {
+				if (!IsNetPlayerValid(playerId)) {
+					Log("Source of network message is no longer valid");
+					return;
+				}
+			}
+
 			const size_t size = ParseCmd(playerId, reinterpret_cast<TCmd *>(data), remainingBytes);
 			if (size == 0) {
 				Log("Discarding bad network message");
@@ -465,7 +478,7 @@ void PrePacket()
 
 void BufferMessage(const void *message, size_t messageSize)
 {
-	if (MegaPktList.back().spaceLeft < messageSize)
+	if (MegaPktList.empty() || MegaPktList.back().spaceLeft < messageSize)
 		GetNextPacket();
 
 	TMegaPkt &currMegaPkt = MegaPktList.back();
@@ -531,7 +544,7 @@ int WaitForTurns()
 
 std::byte *DeltaExportItem(std::byte *dst, const TCmdPItem *src)
 {
-	for (int i = 0; i < MAXITEMS; i++, src++) {
+	for (int i = 0; i < MaxDeltaItems; i++, src++) {
 		if (src->bCmd == CMD_INVALID) {
 			*dst++ = std::byte { 0xFF };
 		} else {
@@ -546,7 +559,7 @@ std::byte *DeltaExportItem(std::byte *dst, const TCmdPItem *src)
 const std::byte *DeltaImportItem(const std::byte *src, const std::byte *end, TCmdPItem *dst)
 {
 	size_t size = 0;
-	for (int i = 0; i < MAXITEMS; i++, dst++) {
+	for (int i = 0; i < MaxDeltaItems; i++, dst++) {
 		if (&src[size] >= end)
 			return nullptr;
 		if (src[size] == std::byte { 0xFF }) {
@@ -658,6 +671,11 @@ std::byte *DeltaExportSpawnedMonsters(std::byte *dst, const ankerl::unordered_de
 	return dst;
 }
 
+bool IsSpawnedMonsterValid(size_t monsterId, size_t typeIndex, uint8_t golemOwnerPlayerId)
+{
+	return monsterId < MaxMonsters && typeIndex < MaxLvlMTypes && golemOwnerPlayerId < Players.size();
+}
+
 const std::byte *DeltaImportSpawnedMonsters(const std::byte *src, const std::byte *end, ankerl::unordered_dense::map<size_t, DSpawnedMonster> &spawnedMonsters)
 {
 	if (src == nullptr || src + sizeof(uint16_t) > end)
@@ -683,7 +701,8 @@ const std::byte *DeltaImportSpawnedMonsters(const std::byte *src, const std::byt
 		DSpawnedMonster spawnedMonster;
 		memcpy(&spawnedMonster, src, sizeof(DSpawnedMonster));
 		src += sizeof(DSpawnedMonster);
-		spawnedMonsters.emplace(monsterId, spawnedMonster);
+		if (IsSpawnedMonsterValid(monsterId, spawnedMonster.typeIndex, spawnedMonster.golemOwnerPlayerId))
+			spawnedMonsters.emplace(monsterId, spawnedMonster);
 	}
 
 	return src;
@@ -772,7 +791,13 @@ uint32_t CompressData(std::byte *buffer, std::byte *end)
 
 void DeltaImportData(_cmd_id cmd, uint32_t recvOffset, int pnum)
 {
-	size_t deltaSize = recvOffset;
+	// There must be at least one byte of data after the marker byte
+	if (recvOffset <= 1) {
+		Log("Received empty deltas, dropping player {}", pnum);
+		SNetDropPlayer(pnum, leaveinfo_t::LEAVE_DROP);
+		return;
+	}
+	size_t deltaSize = recvOffset - 1;
 
 #ifdef USE_PKWARE
 	if (sgRecvBuf[0] != std::byte { 0 }) {
@@ -862,7 +887,7 @@ void DeltaLoadMonsters(const DLevel &deltaLevel)
 				ChangeLightXY(monster.lightId, position);
 		}
 
-		monster.hitPoints = Swap32LE(deltaMonster.hitPoints);
+		monster.hitPoints = Fixed26_6::fromRaw(Swap32LE(deltaMonster.hitPoints));
 		monster.whoHit = deltaMonster.mWhoHit;
 		if (deltaMonster.hitPoints != 0)
 			continue;
@@ -940,6 +965,9 @@ void DeltaLoadItems(const DLevel &deltaLevel)
 			}
 		}
 		if (deltaItem.bCmd == TCmdPItem::DroppedItem) {
+			// The delta table can hold more items than a level can
+			if (ActiveItemCount >= MAXITEMS)
+				continue;
 			const int ii = AllocateItem();
 			auto &item = Items[ii];
 			RecreateItem(*MyPlayer, deltaItem, item);
@@ -998,7 +1026,12 @@ size_t OnLevelData(const TCmdPlrInfoHdr &message, size_t maxCmdSize, const Playe
 		return wBytes + sizeof(message);
 	}
 
-	assert(wOffset == sgdwRecvOffset);
+	if (wOffset != sgdwRecvOffset) {
+		Log("Received deltas out of order, dropping player {}", player.getId());
+		SNetDropPlayer(player.getId(), leaveinfo_t::LEAVE_DROP);
+		return wBytes + sizeof(message);
+	}
+
 	memcpy(&sgRecvBuf[sgdwRecvOffset], &message + 1, wBytes);
 	sgdwRecvOffset += wBytes;
 	return wBytes + sizeof(message);
@@ -1023,7 +1056,7 @@ void DeltaLeaveSync(uint8_t bLevel)
 		DMonsterStr &delta = deltaLevel.monster[ma];
 		delta.position = monster.position.tile;
 		delta.menemy = encode_enemy(monster);
-		delta.hitPoints = monster.hitPoints;
+		delta.hitPoints = monster.hitPoints.raw();
 		delta.mactive = monster.activeForTicks;
 		delta.mWhoHit = monster.whoHit;
 	}
@@ -1289,6 +1322,8 @@ bool IsPItemValid(const TCmdPItem &message, const Player &player)
 		return false;
 
 	auto idx = static_cast<_item_indexes>(Swap16LE(message.def.wIndx));
+	if (idx < 0 || static_cast<size_t>(idx) >= AllItemsList.size())
+		return false;
 
 	if (idx != IDI_EAR) {
 		const uint16_t creationFlags = Swap16LE(message.item.wCI);
@@ -1493,7 +1528,8 @@ size_t OnGetItem(const TCmdGItem &message, Player &player)
 			InvGetItem(*MyPlayer, ii);
 	} else {
 		const int activeItemIndex = FindGetItem(dwSeed, wIndx, wCI);
-		InvGetItem(*MyPlayer, ActiveItems[activeItemIndex]);
+		if (activeItemIndex != -1)
+			InvGetItem(*MyPlayer, ActiveItems[activeItemIndex]);
 	}
 
 	return sizeof(message);
@@ -1914,7 +1950,7 @@ size_t OnResurrect(const TCmdParam1 &message, Player &caster)
 		return sizeof(message);
 	}
 
-	if (playerIdx >= Players.size())
+	if (playerIdx >= Players.size() || !caster.isOnActiveLevel())
 		return sizeof(message);
 
 	Player &target = Players[playerIdx];
@@ -2030,7 +2066,7 @@ size_t OnRequestSpawnGolem(const TCmdLocParam1 &message, const Player &player)
 	const WorldTilePosition position { message.x, message.y };
 
 	if (player.plrlevel > 0 && player.isLevelOwnedByLocalClient() && InDungeonBounds(position))
-		SpawnGolem(player, position, static_cast<uint8_t>(message.wParam1));
+		SpawnGolem(player, position, static_cast<uint8_t>(Swap16LE(message.wParam1)));
 
 	return sizeof(message);
 }
@@ -2045,9 +2081,9 @@ size_t OnMonstDamage(const TCmdMonDamage &message, Player &player)
 				Monster &monster = Monsters[monsterIdx];
 				monster.tag(player);
 				if (monster.hitPoints > 0) {
-					monster.hitPoints -= Swap32LE(message.dwDam);
-					if ((monster.hitPoints >> 6) < 1)
-						monster.hitPoints = 1 << 6;
+					monster.hitPoints -= Fixed26_6::fromRaw(Swap32LE(message.dwDam));
+					if (monster.hitPoints.whole() < 1)
+						monster.hitPoints = Fixed26_6::fromInt(1);
 					delta_monster_hp(monster, player);
 				}
 			}
@@ -2078,11 +2114,13 @@ size_t OnPlayerDeath(const TCmdParam1 &message, Player &player)
 size_t OnPlayerDamage(const TCmdDamage &message, Player &player)
 {
 	const uint32_t damage = Swap32LE(message.dwDam);
+	if (message.bPlr >= Players.size())
+		return sizeof(message);
 
 	Player &target = Players[message.bPlr];
 	if (&target == MyPlayer && leveltype != DTYPE_TOWN && gbBufferMsgs != 1) {
 		if (player.isOnActiveLevel() && damage <= 192000 && !target.hasNoLife()) {
-			ApplyPlrDamage(message.damageType, target, 0, 0, static_cast<int>(damage), DeathReason::Player);
+			ApplyPlrDamage(message.damageType, target, Fixed26_6::fromRaw(static_cast<int>(damage)), 0, DeathReason::Player);
 		}
 	}
 
@@ -2095,7 +2133,8 @@ size_t OnOperateObject(const TCmdLoc &message, Player &player)
 		BufferMessage(player, &message, sizeof(message));
 	} else {
 		const WorldTilePosition position { message.x, message.y };
-		assert(InDungeonBounds(position));
+		if (!InDungeonBounds(position))
+			return sizeof(message);
 		if (player.isOnActiveLevel()) {
 			Object *object = FindObjectAtPosition(position);
 			if (object != nullptr)
@@ -2115,7 +2154,8 @@ size_t OnBreakObject(const TCmdLoc &message, Player &player)
 		BufferMessage(player, &message, sizeof(message));
 	} else {
 		const WorldTilePosition position { message.x, message.y };
-		assert(InDungeonBounds(position));
+		if (!InDungeonBounds(position))
+			return sizeof(message);
 		if (player.isOnActiveLevel()) {
 			Object *object = FindObjectAtPosition(position);
 			if (object != nullptr)
@@ -2164,7 +2204,8 @@ size_t OnDeletePlayerItems(const TCmdDelItem &message, Player &player)
 
 size_t OnChangeInventoryItems(const TCmdChItem &message, Player &player)
 {
-	if (message.bLoc >= InventoryGridCells)
+	const uint8_t topLeft = message.bLoc;
+	if (topLeft >= InventoryGridCells)
 		return sizeof(message);
 
 	if (gbBufferMsgs == 1) {
@@ -2172,7 +2213,16 @@ size_t OnChangeInventoryItems(const TCmdChItem &message, Player &player)
 	} else if (&player != MyPlayer && IsItemAvailable(static_cast<_item_indexes>(Swap16LE(message.def.wIndx)))) {
 		Item item {};
 		RecreateItem(player, message, item);
-		CheckInvSwap(player, item, message.bLoc);
+
+		const Size itemSize = GetInventorySize(item);
+		const int invPitch = InventorySizeInSlots.width;
+		const int verticalShift = itemSize.width - 1;
+		const int horizontalShift = itemSize.height - 1;
+		const uint8_t bottomRight = static_cast<uint8_t>(topLeft + invPitch * verticalShift + horizontalShift);
+		if (bottomRight >= InventoryGridCells)
+			return sizeof(message);
+
+		CheckInvSwap(player, item, topLeft);
 	}
 
 	return sizeof(message);
@@ -2295,7 +2345,7 @@ size_t OnPlayerJoinLevel(const TCmdLocParam2 &message, Player &player)
 		ResetPlayerGFX(player);
 		player.plractive = true;
 		gbActivePlayers++;
-		EventPlrMsg(fmt::format(fmt::runtime(_("Player '{:s}' (level {:d}) just joined the game")), player._pName, player.getCharacterLevel()));
+		EventPlrMsg(FormatRuntime(_("Player '{:s}' (level {:d}) just joined the game"), player._pName, player.getCharacterLevel()));
 	}
 
 	if (player.plractive && &player != MyPlayer) {
@@ -2452,6 +2502,29 @@ size_t OnSetVitality(const TCmdParam1 &message, Player &player)
 	return sizeof(message);
 }
 
+size_t OnTownTravel(const TCmdParam1 &message, Player & /*player*/)
+{
+	const uint16_t townIdParam = Swap16LE(message.wParam1);
+	if (townIdParam > MaxTownId) {
+		LogError("Network: town id {} is out of range", townIdParam);
+		return sizeof(message);
+	}
+	const auto townId = static_cast<uint8_t>(townIdParam);
+
+	// gbBufferMsgs != 0 means we are buffering a game-state replay; skip the SDL
+	// event so we do not queue a second town switch while one is already in flight.
+	if (gbBufferMsgs == 0) {
+		if (GetTownRegistry().HasTown(townId)) {
+			LogInfo("Network: Received town travel to {}", townId);
+			QueueTownSwitch(townId);
+		} else {
+			LogError("Network: Unknown town id {}", townId);
+		}
+	}
+
+	return sizeof(message);
+}
+
 size_t OnString(const TCmd &cmd, size_t maxCmdSize, Player &player)
 {
 	const auto &message = reinterpret_cast<const TCmdString &>(cmd);
@@ -2480,8 +2553,11 @@ size_t OnSyncQuest(const TCmdQuest &message, Player &player)
 	if (gbBufferMsgs == 1) {
 		BufferMessage(player, &message, sizeof(message));
 	} else {
-		if (&player != MyPlayer && message.q < MAXQUESTS && message.qstate <= QUEST_HIVE_DONE)
-			SetMultiQuest(message.q, message.qstate, message.qlog != 0, message.qvar1, message.qvar2, Swap16LE(message.qmsg));
+		const int16_t qmsg = Swap16LE(message.qmsg);
+		if (&player != MyPlayer && message.q >= 0 && message.q < MAXQUESTS
+		    && IsQuestDeltaValid(static_cast<quest_id>(message.q), message.qstate, message.qlog, qmsg)) {
+			SetMultiQuest(message.q, message.qstate, message.qlog != 0, message.qvar1, message.qvar2, qmsg);
+		}
 	}
 
 	return sizeof(message);
@@ -2505,12 +2581,13 @@ size_t OnCheatExperience(const TCmd &cmd, Player &player) // NOLINT(misc-unused-
 
 size_t OnChangeSpellLevel(const TCmdParam2 &message, Player &player) // NOLINT(misc-unused-parameters)
 {
-	const auto spellID = static_cast<SpellID>(Swap16LE(message.wParam1));
+	const uint16_t spellIdx = Swap16LE(message.wParam1);
 	const uint8_t spellLevel = std::min(static_cast<uint8_t>(Swap16LE(message.wParam2)), MaxSpellLevel);
 
 	if (gbBufferMsgs == 1) {
 		BufferMessage(player, &message, sizeof(message));
-	} else {
+	} else if (spellIdx > static_cast<uint16_t>(SpellID::Null) && spellIdx <= static_cast<uint16_t>(SpellID::LAST)) {
+		const auto spellID = static_cast<SpellID>(spellIdx);
 		player._pMemSpells |= GetSpellBitmask(spellID);
 		player._pSplLvl[static_cast<size_t>(spellID)] = spellLevel;
 	}
@@ -2595,7 +2672,7 @@ size_t OnSpawnMonster(const TCmdSpawnMonster &message, const Player &player)
 	auto typeIndex = static_cast<size_t>(Swap16LE(message.typeIndex));
 	auto monsterId = static_cast<size_t>(Swap16LE(message.monsterId));
 	const uint8_t golemOwnerPlayerId = message.golemOwnerPlayerId;
-	if (golemOwnerPlayerId >= Players.size()) {
+	if (!InDungeonBounds(position) || !IsSpawnedMonsterValid(monsterId, typeIndex, golemOwnerPlayerId)) {
 		return sizeof(message);
 	}
 	const uint8_t golemSpellLevel = std::min(message.golemSpellLevel, static_cast<uint8_t>(MaxSpellLevel + Players[golemOwnerPlayerId]._pISplLvlAdd));
@@ -2755,14 +2832,14 @@ void run_delta_info()
 void DeltaExportData(uint8_t pnum)
 {
 	for (const auto &[levelNum, deltaLevel] : DeltaLevels) {
-		const size_t bufferSize = 1U                                                            /* marker byte, always 0 */
-		    + sizeof(uint8_t)                                                                   /* level id */
-		    + sizeof(deltaLevel.item)                                                           /* items spawned during dungeon generation which have been picked up, and items dropped by a player during a game */
-		    + sizeof(uint8_t)                                                                   /* count of object interactions which caused a state change since dungeon generation */
-		    + (sizeof(WorldTilePosition) + sizeof(DObjectStr)) * deltaLevel.object.size()       /* location/action pairs for the object interactions */
-		    + sizeof(deltaLevel.monster)                                                        /* latest monster state */
-		    + sizeof(uint16_t)                                                                  /* spawned monster count */
-		    + (sizeof(uint16_t) + sizeof(DSpawnedMonster)) * deltaLevel.spawnedMonsters.size(); /* spawned monsters */
+		const size_t bufferSize = 1U                                                              /* marker byte, always 0 */
+		    + sizeof(uint8_t)                                                                     /* level id */
+		    + sizeof(deltaLevel.item)                                                             /* items spawned during dungeon generation which have been picked up, and items dropped by a player during a game */
+		    + sizeof(uint8_t)                                                                     /* count of object interactions which caused a state change since dungeon generation */
+		    + ((sizeof(WorldTilePosition) + sizeof(DObjectStr)) * deltaLevel.object.size())       /* location/action pairs for the object interactions */
+		    + sizeof(deltaLevel.monster)                                                          /* latest monster state */
+		    + sizeof(uint16_t)                                                                    /* spawned monster count */
+		    + ((sizeof(uint16_t) + sizeof(DSpawnedMonster)) * deltaLevel.spawnedMonsters.size()); /* spawned monsters */
 		const std::unique_ptr<std::byte[]> dst { new std::byte[bufferSize] };
 
 		std::byte *dstEnd = &dst.get()[1];
@@ -2815,8 +2892,8 @@ void delta_monster_hp(const Monster &monster, const Player &player)
 		return;
 
 	DMonsterStr *pD = &GetDeltaLevel(player).monster[monster.getId()];
-	if (SwapSigned32LE(pD->hitPoints) > monster.hitPoints)
-		pD->hitPoints = SwapSigned32LE(monster.hitPoints);
+	if (SwapSigned32LE(pD->hitPoints) > monster.hitPoints.raw())
+		pD->hitPoints = SwapSigned32LE(monster.hitPoints.raw());
 }
 
 void delta_sync_monster(const TSyncMonster &monsterSync, uint8_t level)
@@ -2882,7 +2959,7 @@ void DeltaAddItem(int ii)
 		if (item.bCmd != CMD_INVALID
 		    && static_cast<_item_indexes>(Swap16LE(item.def.wIndx)) == Items[ii].IDidx
 		    && Swap16LE(item.def.wCI) == Items[ii]._iCreateInfo
-		    && static_cast<uint32_t>(Swap32LE(item.def.dwSeed)) == Items[ii]._iSeed
+		    && Swap32LE(item.def.dwSeed) == Items[ii]._iSeed
 		    && IsAnyOf(item.bCmd, TCmdPItem::PickedUpItem, TCmdPItem::FloorItem)) {
 			return;
 		}
@@ -3228,7 +3305,7 @@ void NetSyncInvItem(const Player &player, int invListIndex)
 		return;
 
 	for (int j = 0; j < InventoryGridCells; j++) {
-		if (player.InvGrid[j] == invListIndex + 1) {
+		if (std::abs(player.InvGrid[j]) == invListIndex + 1) {
 			NetSendCmdChInvItem(false, j);
 			break;
 		}
@@ -3302,6 +3379,15 @@ void NetSendCmdString(uint32_t pmask, const char *pszStr)
 	cmd.bCmd = CMD_STRING;
 	CopyUtf8(cmd.str, pszStr, sizeof(cmd.str));
 	multi_send_msg_packet(pmask, reinterpret_cast<std::byte *>(&cmd), strlen(cmd.str) + 2);
+}
+
+void NetSendCmdTownTravel(uint32_t pmask, uint8_t townId)
+{
+	TCmdParam1 cmd;
+
+	cmd.bCmd = CMD_TOWNTRAVEL;
+	cmd.wParam1 = Swap16LE(static_cast<uint16_t>(townId));
+	multi_send_msg_packet(pmask, reinterpret_cast<std::byte *>(&cmd), sizeof(cmd));
 }
 
 void delta_close_portal(const Player &player)
@@ -3447,6 +3533,8 @@ size_t ParseCmd(uint8_t pnum, const TCmd *pCmd, size_t maxCmdSize)
 		return OnDeactivatePortal(*pCmd, player);
 	case CMD_RETOWN:
 		return OnRestartTown(*pCmd, player);
+	case CMD_TOWNTRAVEL:
+		return HandleCmd(OnTownTravel, player, pCmd, maxCmdSize);
 	case CMD_SETSTR:
 		return HandleCmd(OnSetStrength, player, pCmd, maxCmdSize);
 	case CMD_SETMAG:
