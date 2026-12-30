@@ -31,6 +31,7 @@
 #include "engine/render/clx_render.hpp"
 #include "engine/render/primitive_render.hpp"
 #include "engine/trn.hpp"
+#include "free_movement.h"
 #include "headless_mode.hpp"
 #include "hwcursor.hpp"
 #include "inv.h"
@@ -746,6 +747,7 @@ void AlterMousePositionViaPlayer(Point &screenPosition, const Player &myPlayer)
 	CalcTileOffset(&xo, &yo);
 	screenPosition.x += xo;
 	screenPosition.y += yo;
+	screenPosition += GetFreeMovementOffset(myPlayer);
 
 	// Adjust for player walking
 	if (myPlayer.isWalking()) {

@@ -39,6 +39,7 @@
 #include "engine/render/text_render.hpp"
 #include "engine/trn.hpp"
 #include "engine/world_tile.hpp"
+#include "free_movement.h"
 #include "game_mode.hpp"
 #include "gmenu.h"
 #include "headless_mode.hpp"
@@ -112,6 +113,9 @@ extern void DrawControllerModifierHints(const Surface &out);
 bool frameflag;
 
 namespace {
+
+/** The tile, relative to the one of the local player, that the local player is drawn with. */
+Displacement myPlayerDrawShift;
 
 constexpr auto RightFrameDisplacement = Displacement { DunFrameWidth, 0 };
 
@@ -412,9 +416,7 @@ void DrawPlayerIconHelper(const Surface &out, MissileGraphicID missileGraphicId,
 {
 	const bool lighting = &player != MyPlayer;
 
-	if (player.isWalking())
-		position += GetOffsetForWalking(player.AnimInfo, player._pdir);
-
+	position += GetPlayerMovementOffset(player);
 	position.x -= GetMissileSpriteData(missileGraphicId).animWidth2;
 
 	const ClxSprite sprite = (*GetMissileSpriteData(missileGraphicId).sprites).list()[0];
@@ -839,7 +841,8 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 		// This respests the order that tiles are drawn. By using the negative id, we ensure that the sprite is drawn with priority
 		if (player->_pmode == PM_WALK_SOUTHWARDS || (player->_pmode == PM_WALK_SIDEWAYS && player->_pdir == Direction::East))
 			playerId = -playerId;
-		if (dPlayer[tilePosition.x][tilePosition.y] == playerId) {
+		const bool isDrawnElsewhere = player == MyPlayer && myPlayerDrawShift != Displacement { 0, 0 };
+		if (dPlayer[tilePosition.x][tilePosition.y] == playerId && !isDrawnElsewhere) {
 			auto tempTilePosition = tilePosition;
 			auto tempTargetBufferPosition = targetBufferPosition;
 
@@ -865,6 +868,13 @@ void DrawDungeon(const Surface &out, const Lightmap &lightmap, Point tilePositio
 			}
 			DrawPlayer(out, *player, tempTilePosition, tempTargetBufferPosition, lightTableIndex);
 		}
+	}
+	if (myPlayerDrawShift != Displacement { 0, 0 } && tilePosition == MyPlayer->position.tile + myPlayerDrawShift) {
+		const Displacement shiftInPixels {
+			(myPlayerDrawShift.deltaX - myPlayerDrawShift.deltaY) * TILE_WIDTH / 2,
+			(myPlayerDrawShift.deltaX + myPlayerDrawShift.deltaY) * TILE_HEIGHT / 2
+		};
+		DrawPlayer(out, *MyPlayer, MyPlayer->position.tile, targetBufferPosition - shiftInPixels, lightTableIndex);
 	}
 
 	Monster *monster = FindMonsterAtPosition(tilePosition);
@@ -1186,8 +1196,7 @@ void CalcFirstTilePosition(Point &position, Displacement &offset)
 	// Adjust by player offset and tile grid alignment
 	const Player &myPlayer = *MyPlayer;
 	offset = tileOffset;
-	if (myPlayer.isWalking())
-		offset += GetOffsetForWalking(myPlayer.AnimInfo, myPlayer._pdir, true);
+	offset -= GetPlayerMovementOffset(myPlayer);
 
 	position += tileShift;
 
@@ -1223,6 +1232,12 @@ void CalcFirstTilePosition(Point &position, Displacement &offset)
 		default:
 			break;
 		}
+	}
+	if (GetFreeMovementOffset(myPlayer) != Displacement { 0, 0 }) {
+		// The offset is up to half a tile in any direction, DrawGame adds the same margin on the other sides
+		offset.deltaX -= TILE_WIDTH / 2;
+		offset.deltaY -= TILE_HEIGHT / 2;
+		position += Direction::NorthWest;
 	}
 }
 
@@ -1274,6 +1289,11 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 			break;
 		}
 	}
+	if (GetFreeMovementOffset(*MyPlayer) != Displacement { 0, 0 }) {
+		columns++;
+		rows += 2;
+	}
+	myPlayerDrawShift = GetFreeMovementDrawShift(*MyPlayer);
 
 #ifdef DUN_RENDER_STATS
 	DunRenderStats.clear();

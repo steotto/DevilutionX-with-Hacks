@@ -13,6 +13,7 @@
 #include "engine/load_file.hpp"
 #include "engine/random.hpp"
 #include "engine/world_tile.hpp"
+#include "free_movement.h"
 #include "game_mode.hpp"
 #include "levels/dun_tile_data.hpp"
 #include "levels/gendung.h"
@@ -185,7 +186,7 @@ void CheckQuests()
 			NetSendCmdQuest(true, poisonWater);
 			StartPWaterPurify();
 		}
-	} else if (MyPlayer->_pmode == PM_STAND) {
+	} else if (MyPlayer->_pmode == PM_STAND && !IsFreeWalking(*MyPlayer)) {
 		for (auto &currentQuest : Quests) {
 			if (currlevel == currentQuest._qlevel
 			    && currentQuest._qslvl != 0

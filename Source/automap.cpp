@@ -13,6 +13,7 @@
 #include "engine/palette.h"
 #include "engine/render/automap_render.hpp"
 #include "engine/render/primitive_render.hpp"
+#include "free_movement.h"
 #include "levels/gendung.h"
 #include "levels/setmaps.h"
 #include "options.h"
@@ -1347,9 +1348,7 @@ void DrawAutomapPlr(const Surface &out, const Displacement &myPlayerOffset, cons
 	const int px = tile.x - (2 * AutomapOffset.deltaX) - ViewPosition.x;
 	const int py = tile.y - (2 * AutomapOffset.deltaY) - ViewPosition.y;
 
-	Displacement playerOffset = {};
-	if (player.isWalking())
-		playerOffset = GetOffsetForWalking(player.AnimInfo, player._pdir);
+	const Displacement playerOffset = GetPlayerMovementOffset(player);
 
 	const int scale = (GetAutomapType() == AutomapType::Minimap) ? MinimapScale : AutoMapScale;
 
@@ -1770,9 +1769,7 @@ void DrawAutomap(const Surface &out)
 	Automap += AutomapOffset;
 
 	const Player &myPlayer = *MyPlayer;
-	Displacement myPlayerOffset = {};
-	if (myPlayer.isWalking())
-		myPlayerOffset = GetOffsetForWalking(myPlayer.AnimInfo, myPlayer._pdir, true);
+	const Displacement myPlayerOffset = -GetPlayerMovementOffset(myPlayer);
 
 	const int scale = (GetAutomapType() == AutomapType::Minimap) ? MinimapScale : AutoMapScale;
 	const int d = (scale * 64) / 100;

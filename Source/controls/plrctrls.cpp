@@ -31,6 +31,7 @@
 #include "doom.h"
 #include "engine/point.hpp"
 #include "engine/points_in_rectangle_range.hpp"
+#include "free_movement.h"
 #include "game_mode.hpp"
 #include "gmenu.h"
 #include "help.h"
@@ -1746,11 +1747,31 @@ bool IsPathBlocked(Point position, Direction dir)
 	return !PosOkPlayer(myPlayer, leftStep) && !PosOkPlayer(myPlayer, rightStep);
 }
 
+void WalkFreely(Player &player, AxisDirection dir)
+{
+	// Replaces any other movement or action, like a walk command would
+	player.Stop();
+
+	if (std::hypot(leftStickX, leftStickY) >= StickDirectionThreshold) {
+		RequestFreeMovement(leftStickX, leftStickY);
+		return;
+	}
+	const auto toStick = [](bool negative, bool positive) { return static_cast<float>(positive) - static_cast<float>(negative); };
+	RequestFreeMovement(
+	    toStick(dir.x == AxisDirectionX_LEFT, dir.x == AxisDirectionX_RIGHT),
+	    toStick(dir.y == AxisDirectionY_DOWN, dir.y == AxisDirectionY_UP));
+}
+
 void WalkInDir(Player &player, AxisDirection dir)
 {
 	if (dir.x == AxisDirectionX_NONE && dir.y == AxisDirectionY_NONE) {
 		if (ControlMode != ControlTypes::KeyboardAndMouse && player.walkpath[0] != WALK_NONE && player.destAction == ACTION_NONE)
 			NetSendCmdLoc(player.getId(), true, CMD_WALKXY, player.position.future); // Stop walking
+		return;
+	}
+
+	if (IsFreeMovementEnabled() && !IsStandingGround()) {
+		WalkFreely(player, dir);
 		return;
 	}
 
@@ -2306,6 +2327,7 @@ void plrctrls_every_frame()
 void plrctrls_after_game_logic()
 {
 	Movement(*MyPlayer);
+	ProcessFreeMovement(*MyPlayer);
 }
 
 void UseBeltItem(BeltItemType type)

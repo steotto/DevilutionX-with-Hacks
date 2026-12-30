@@ -81,7 +81,7 @@ void UpdatePlayerLightOffset(Player &player)
 		return;
 
 	const WorldTileDisplacement offset = player.position.CalculateWalkingOffset(player._pdir, player.AnimInfo);
-	ChangeLightOffset(player.lightId, offset.screenToLight());
+	ChangeLightOffset(player.lightId, offset.screenToLight() + GetFreeMovementLightOffset(player));
 }
 
 void WalkInDirection(Player &player, const DirectionSettings &walkParams)
@@ -401,13 +401,7 @@ void InitLevelChange(Player &player)
  */
 bool DoWalk(Player &player)
 {
-	// Play walking sound effect on certain animation frames
-	if (*GetOptions().Audio.walkingSound && (leveltype != DTYPE_TOWN || sgGameInitInfo.bRunInTown == 0)) {
-		if (player.AnimInfo.currentFrame == 0
-		    || player.AnimInfo.currentFrame == 4) {
-			PlaySfxLoc(SfxID::Walk, player.position.tile);
-		}
-	}
+	PlayWalkingSound(player);
 
 	if (!player.AnimInfo.isLastFrame()) {
 		// We didn't reach new tile so update player's "sub-tile" position
@@ -1733,6 +1727,7 @@ player_graphic Player::getGraphic() const
 {
 	switch (_pmode) {
 	case PM_STAND:
+		return IsFreeWalking(*this) ? player_graphic::Walk : player_graphic::Stand;
 	case PM_NEWLVL:
 	case PM_QUIT:
 		return player_graphic::Stand;
@@ -2540,6 +2535,14 @@ void SetPlayerOld(Player &player)
 	player.position.old = player.position.tile;
 }
 
+void PlayWalkingSound(const Player &player)
+{
+	if (!*GetOptions().Audio.walkingSound || (leveltype == DTYPE_TOWN && sgGameInitInfo.bRunInTown != 0))
+		return;
+	if (IsAnyOf(player.AnimInfo.currentFrame, 0, 4))
+		PlaySfxLoc(SfxID::Walk, player.position.tile);
+}
+
 void FixPlayerLocation(Player &player, Direction bDir)
 {
 	player.position.future = player.position.tile;
@@ -2558,6 +2561,7 @@ void StartStand(Player &player, Direction dir)
 		return;
 	}
 
+	StopFreeWalking(player);
 	NewPlrAnim(player, player_graphic::Stand, dir);
 	player._pmode = PM_STAND;
 	FixPlayerLocation(player, dir);

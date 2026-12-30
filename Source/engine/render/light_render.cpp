@@ -566,7 +566,7 @@ Lightmap Lightmap::bleedUp(bool perPixelLighting, const Lightmap &source, Point 
 
 		// Copy data from the source lightmap between the top edge of the base diamond
 		assert(dst + lightOffset + lightLength <= lightmapBuffer.data() + TILE_WIDTH * TILE_HEIGHT);
-		assert(src + lightOffset + lightLength <= source.lightmapBuffer.data() + source.lightmapBuffer.size());
+		assert(lightLength == 0 || src + lightOffset + lightLength <= source.lightmapBuffer.data() + source.lightmapBuffer.size());
 		memcpy(dst + lightOffset, src + lightOffset, lightLength);
 
 		src -= source.lightmapPitch;

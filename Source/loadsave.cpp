@@ -24,6 +24,7 @@
 #include "doom.h"
 #include "engine/point.hpp"
 #include "engine/random.hpp"
+#include "free_movement.h"
 #include "game_mode.hpp"
 #include "inv.h"
 #include "levels/dun_tile.hpp"
@@ -2811,6 +2812,9 @@ void SaveStash(SaveWriter &stashWriter)
 
 void SaveGameData(SaveWriter &saveWriter)
 {
+	// Free walking is a standing player with a walking animation, which the save format does not know
+	StopFreeWalking(*MyPlayer);
+
 	SaveHelper file(saveWriter, "game", 320 * 1024);
 
 	if (gbIsSpawn && !gbIsHellfire)

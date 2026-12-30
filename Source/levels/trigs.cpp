@@ -13,6 +13,7 @@
 #include "controls/plrctrls.h"
 #include "cursor.h"
 #include "diablo_msg.hpp"
+#include "free_movement.h"
 #include "game_mode.hpp"
 #include "levels/town_data.h"
 #include "multi.h"
@@ -935,7 +936,7 @@ void CheckTriggers()
 {
 	Player &myPlayer = *MyPlayer;
 
-	if (myPlayer._pmode != PM_STAND)
+	if (myPlayer._pmode != PM_STAND || IsFreeWalking(myPlayer))
 		return;
 
 	for (int i = 0; i < numtrigs; i++) {

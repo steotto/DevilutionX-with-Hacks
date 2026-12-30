@@ -12,6 +12,7 @@ set(libdevilutionx_SRCS
   diablo.cpp
   diablo_msg.cpp
   doom.cpp
+  free_movement.cpp
   gamemenu.cpp
   gmenu.cpp
   help.cpp

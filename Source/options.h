@@ -929,6 +929,8 @@ struct HackOptions : OptionCategoryBase {
 	OptionEntryBoolean preventMonsterEscape;
 	OptionEntryBoolean disableBlackDeathHpPenalty;
 
+	OptionEntryBoolean freeMovement;
+
 	OptionEntryBoolean spawnInTownCenter;
 	OptionEntryBoolean moveTownersToCenter;
 

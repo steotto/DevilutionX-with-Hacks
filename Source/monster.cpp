@@ -54,6 +54,7 @@
 #include "engine/sound.h"
 #include "engine/sound_position.hpp"
 #include "engine/world_tile.hpp"
+#include "free_movement.h"
 #include "function_ref.hpp"
 #include "game_mode.hpp"
 #include "headless_mode.hpp"
@@ -1196,7 +1197,7 @@ void MonsterAttackPlayer(Monster &monster, Player &player, int hit, int minDam, 
 	const int minhit = GetMinHit();
 	hit = std::max(hit, minhit);
 	int blkper = 100;
-	if ((player._pmode == PM_STAND || player._pmode == PM_ATTACK) && player._pBlockFlag) {
+	if ((player._pmode == PM_STAND || player._pmode == PM_ATTACK) && player._pBlockFlag && !IsFreeWalking(player)) {
 		blkper = GenerateRnd(100);
 	}
 	int blk = player.GetBlockChance() - (monster.level(sgGameInitInfo.nDifficulty) * 2);

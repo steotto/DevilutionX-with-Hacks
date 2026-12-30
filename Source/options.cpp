@@ -1740,6 +1740,7 @@ HackOptions::HackOptions()
 	, maxPlayerResistance("Maximum Player Resistances", OptionEntryFlags::None, N_("Maximum Player Resistances"), "Maximum possible percentage of player resistances (Magic, Fire, Lightning)", 75, { 0, 25, 50, 75, 80, 85, 90, 95 })
 	, preventMonsterEscape("Prevent Monsters from escaping", OptionEntryFlags::None, N_("Prevent Monsters from escaping"), "Prevent ranged monsters from trying to escape", true)
 	, disableBlackDeathHpPenalty("Disable Black Death HP Penalty", OptionEntryFlags::None, N_("Disable Black Death HP Penalty"), "Prevent Black Death Zombies from permanently reducing maximum HP", true)
+	, freeMovement("Free Movement", OptionEntryFlags::None, N_("Free Movement"), N_("Walk at any angle and stop anywhere instead of moving from tile to tile (controller only, single player only)"), false)
 	, spawnInTownCenter("Spawn in Town Center", OptionEntryFlags::None, N_("Spawn in Town Center"), "Spawn the player in the center of town", true)
 	, moveTownersToCenter("Move Towners to Center", OptionEntryFlags::None, N_("Move Towners to Center"), "Move Adria and Wirt to the center of town", true)
 	, griswoldUnlimitedItemLevel("Griswold Unlimited Item Level", OptionEntryFlags::None, N_("Griswold Unlimited Item Level"), "Allow Griswold to sell items above his regular maximum item level of 30", true)
@@ -1776,6 +1777,7 @@ std::vector<OptionEntryBase *> HackOptions::GetEntries()
 		&maxPlayerResistance,
 		&preventMonsterEscape,
 		&disableBlackDeathHpPenalty,
+		&freeMovement,
 		&spawnInTownCenter,
 		&moveTownersToCenter,
 		&griswoldUnlimitedItemLevel,

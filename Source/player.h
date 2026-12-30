@@ -20,6 +20,7 @@
 #include "engine/path.h"
 #include "engine/point.hpp"
 #include "engine/render/scrollrt.h"
+#include "free_movement.h"
 #include "game_mode.hpp"
 #include "interfac.h"
 #include "items.h"
@@ -787,8 +788,7 @@ public:
 	[[nodiscard]] Displacement getRenderingOffset(const ClxSprite sprite) const
 	{
 		Displacement offset = { -CalculateSpriteTileCenterX(sprite.width()), 0 };
-		if (isWalking())
-			offset += GetOffsetForWalking(AnimInfo, _pdir);
+		offset += GetPlayerMovementOffset(*this);
 		return offset;
 	}
 
@@ -965,6 +965,8 @@ void InitMultiView();
 void PlrClrTrans(Point position);
 void PlrDoTrans(Point position);
 void SetPlayerOld(Player &player);
+/** @brief Plays the sound of steps if the current animation frame calls for it. */
+void PlayWalkingSound(const Player &player);
 void FixPlayerLocation(Player &player, Direction bDir);
 void StartStand(Player &player, Direction dir);
 void StartPlrBlock(Player &player, Direction dir);
