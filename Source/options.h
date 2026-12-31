@@ -926,6 +926,7 @@ struct HackOptions : OptionCategoryBase {
 
 	OptionEntryInt<std::uint32_t> maxPlayerResistance;
 	OptionEntryBoolean freeMovement;
+	OptionEntryBoolean noMeleeAutoChase;
 
 	OptionEntryBoolean preventMonsterEscape;
 	OptionEntryBoolean disableBlackDeathHpPenalty;

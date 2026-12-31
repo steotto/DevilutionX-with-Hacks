@@ -41,6 +41,7 @@ set(tests
   items_test
   lua_events_test
   math_test
+  melee_auto_chase_test
   missiles_test
   msg_test
   multi_logging_test

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <list>
+#include <optional>
 
 #ifdef USE_SDL3
 #include <SDL3/SDL_events.h>
@@ -511,21 +512,90 @@ bool IsStandingGround()
 	return false;
 }
 
+bool IsMeleeAutoChaseDisabled()
+{
+	return *GetOptions().Hacks.noMeleeAutoChase && !MyPlayer->UsesRangedWeapon();
+}
+
+bool IsInMeleeReach(Point position)
+{
+	return GetMinDistance(position) <= 1;
+}
+
+std::optional<Direction> GetHeldMoveDirection()
+{
+	const AxisDirection moveDir = GetMoveDirection();
+	if (moveDir.x == AxisDirectionX_NONE && moveDir.y == AxisDirectionY_NONE)
+		return std::nullopt;
+	return FaceDir[static_cast<std::size_t>(moveDir.x)][static_cast<std::size_t>(moveDir.y)];
+}
+
 Point GetStandGroundAttackTarget(const Player &player)
 {
-	Direction pdir = player._pdir;
-	const AxisDirection moveDir = GetMoveDirection();
-	const bool motion = moveDir.x != AxisDirectionX_NONE || moveDir.y != AxisDirectionY_NONE;
-	if (motion) {
-		pdir = FaceDir[static_cast<std::size_t>(moveDir.x)][static_cast<std::size_t>(moveDir.y)];
+	const std::optional<Direction> moveDirection = GetHeldMoveDirection();
+	if (pcursmonst != -1 && !moveDirection) {
+		const Monster &monster = Monsters[pcursmonst];
+		if (!IsMeleeAutoChaseDisabled() || IsInMeleeReach(monster.position.future))
+			return monster.position.tile;
 	}
 
-	Point position = player.position.tile + pdir;
-	if (pcursmonst != -1 && !motion) {
-		position = Monsters[pcursmonst].position.tile;
+	return player.position.tile + moveDirection.value_or(player._pdir);
+}
+
+/**
+ * @brief Returns the position of the targeted monster or hostile player if it can be hit without walking.
+ */
+std::optional<Point> GetMeleeTargetInReach()
+{
+	if (pcursmonst != -1) {
+		const Monster &monster = Monsters[pcursmonst];
+		if (!CanTalkToMonst(monster) && IsInMeleeReach(monster.position.future))
+			return monster.position.future;
+	}
+	if (PlayerUnderCursor != nullptr && !PlayerUnderCursor->hasNoLife() && !MyPlayer->friendlyMode
+	    && IsInMeleeReach(PlayerUnderCursor->position.future)) {
+		return PlayerUnderCursor->position.future;
+	}
+	return std::nullopt;
+}
+
+/**
+ * @brief Primary action in the dungeon that never walks to a distant target.
+ */
+void InteractWithoutChasing()
+{
+	const Player &myPlayer = *MyPlayer;
+	std::optional<Point> target = GetMeleeTargetInReach();
+
+	if (!target) {
+		if (pcursmonst != -1 && CanTalkToMonst(Monsters[pcursmonst]) && IsInMeleeReach(Monsters[pcursmonst].position.future)) {
+			NetSendCmdParam1(true, CMD_ATTACKID, pcursmonst);
+			LastPlayerAction = PlayerActionType::AttackMonsterTarget;
+			return;
+		}
+		if (ObjectUnderCursor != nullptr) {
+			NetSendCmdLoc(MyPlayerId, true, CMD_OPOBJXY, cursPosition);
+			LastPlayerAction = PlayerActionType::OperateObject;
+			return;
+		}
+		target = myPlayer.position.future + GetHeldMoveDirection().value_or(myPlayer._pdir);
 	}
 
-	return position;
+	// Attack the tile, attacking the monster itself would follow it if it moves away
+	NetSendCmdLoc(MyPlayerId, true, CMD_SATTACKXY, *target);
+	LastPlayerAction = PlayerActionType::Attack;
+}
+
+/**
+ * @brief Returns the tile to attack while the attack button is held, or an out of bounds position to not attack.
+ */
+Point GetHeldAttackTarget()
+{
+	if (const std::optional<Point> target = GetMeleeTargetInReach(); target)
+		return *target;
+	if (GetHeldMoveDirection())
+		return { -1, -1 }; // Allow walking to the next monster without letting go of the button
+	return MyPlayer->position.future + MyPlayer->_pdir;
 }
 
 void Interact()
@@ -541,6 +611,11 @@ void Interact()
 		const Point position = GetStandGroundAttackTarget(myPlayer);
 		NetSendCmdLoc(MyPlayerId, true, myPlayer.UsesRangedWeapon() ? CMD_RATTACKXY : CMD_SATTACKXY, position);
 		LastPlayerAction = PlayerActionType::Attack;
+		return;
+	}
+
+	if (leveltype != DTYPE_TOWN && IsMeleeAutoChaseDisabled()) {
+		InteractWithoutChasing();
 		return;
 	}
 
@@ -2307,13 +2382,15 @@ void plrctrls_after_check_curs_move()
 		FindTrigger();
 	}
 
-	// Maintain cursPosition while using stand ground so repeat attacks are possible and have a valid target.
+	// Maintain cursPosition while attacking tiles so repeat attacks are possible and have a valid target.
 	if (ControllerActionHeld != GameActionType_NONE
 	    && LastPlayerAction == PlayerActionType::Attack
-	    && IsStandingGround()
 	    && leveltype != DTYPE_TOWN)
 	{
-		cursPosition = GetStandGroundAttackTarget(*MyPlayer);
+		if (IsStandingGround())
+			cursPosition = GetStandGroundAttackTarget(*MyPlayer);
+		else if (IsMeleeAutoChaseDisabled())
+			cursPosition = IsMovementHandlerActive() ? Point { -1, -1 } : GetHeldAttackTarget();
 	}
 }
 

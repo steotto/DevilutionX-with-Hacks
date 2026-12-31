@@ -1739,6 +1739,7 @@ HackOptions::HackOptions()
 	, maximizeRandomItemValues("Maximize Random Item Values", OptionEntryFlags::None, N_("Maximize Random Item Values"), "Maximize the random values on items", true)
 	, maxPlayerResistance("Maximum Player Resistances", OptionEntryFlags::None, N_("Maximum Player Resistances"), "Maximum possible percentage of player resistances (Magic, Fire, Lightning)", 75, { 0, 25, 50, 75, 80, 85, 90, 95 })
 	, freeMovement("Free Movement", OptionEntryFlags::None, N_("Free Movement"), N_("Walk at any angle and stop anywhere instead of moving from tile to tile (controller only, single player only)"), false)
+	, noMeleeAutoChase("No Melee Auto-Chase", OptionEntryFlags::None, N_("No Melee Auto-Chase"), N_("Attacking with a melee weapon never walks to a distant monster, it swings on the spot instead (controller only)"), false)
 	, preventMonsterEscape("Prevent Monsters from escaping", OptionEntryFlags::None, N_("Prevent Monsters from escaping"), "Prevent ranged monsters from trying to escape", true)
 	, disableBlackDeathHpPenalty("Disable Black Death HP Penalty", OptionEntryFlags::None, N_("Disable Black Death HP Penalty"), "Prevent Black Death Zombies from permanently reducing maximum HP", true)
 	, spawnInTownCenter("Spawn in Town Center", OptionEntryFlags::None, N_("Spawn in Town Center"), "Spawn the player in the center of town", true)
@@ -1776,6 +1777,7 @@ std::vector<OptionEntryBase *> HackOptions::GetEntries()
 		&maximizeRandomItemValues,
 		&maxPlayerResistance,
 		&freeMovement,
+		&noMeleeAutoChase,
 		&preventMonsterEscape,
 		&disableBlackDeathHpPenalty,
 		&spawnInTownCenter,
