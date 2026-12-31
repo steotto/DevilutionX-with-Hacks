@@ -43,6 +43,8 @@ struct FreeMovementState {
 	/** Offset at the next game tick. */
 	GroundVector current {};
 	bool isWalking = false;
+	/** Frames that are skipped in the current walk animation, more if the player is running. */
+	int8_t skippedFrames = 0;
 	std::optional<GroundVector> request;
 };
 
@@ -182,8 +184,11 @@ void EnterNeighbouringTile(Player &player)
 
 void ContinueWalkAnimation(Player &player, Direction facing, int8_t skippedFrames)
 {
-	if (!State.isWalking || player.AnimInfo.currentFrame < skippedFrames) {
+	// The timing of the animation depends on the skipped frames, so start a new one if the speed changed
+	const bool hasSpeedChanged = player.AnimInfo.currentFrame == 0 && State.skippedFrames != skippedFrames;
+	if (!State.isWalking || player.AnimInfo.currentFrame < skippedFrames || hasSpeedChanged) {
 		State.isWalking = true;
+		State.skippedFrames = skippedFrames;
 		player._pdir = facing;
 		NewPlrAnim(player, player_graphic::Walk, facing, AnimationDistributionFlags::None, skippedFrames);
 	} else if (player._pdir != facing) {
@@ -279,7 +284,7 @@ void ProcessFreeMovement(Player &player)
 		return;
 	}
 
-	const int8_t skippedFrames = GetSkippedWalkFrames();
+	const int8_t skippedFrames = GetSkippedWalkFrames(player, GetFacing(*request, player._pdir));
 	const float stepLength = 1.F / static_cast<float>(std::max(player._pWFrames - skippedFrames, MinimumTicksPerTile));
 	const GroundVector step { request->x * stepLength, request->y * stepLength };
 	const Point tile = player.position.tile;

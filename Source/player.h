@@ -971,7 +971,7 @@ void SetPlayerOld(Player &player);
 void PlayWalkingSound(const Player &player);
 void FixPlayerLocation(Player &player, Direction bDir);
 /** @brief Number of frames that are skipped in each cycle of the walk animation, to run in town. */
-int8_t GetSkippedWalkFrames();
+int8_t GetSkippedWalkFrames(const Player &player, Direction dir);
 void StartStand(Player &player, Direction dir);
 /** @brief Delay fast dungeon walking after an actual monster combat event. */
 void NotifyPlayerMonsterCombat(Player &player);

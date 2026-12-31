@@ -211,9 +211,7 @@ bool CanRunOutsideCombat(const Player &player, Direction dir)
 
 int8_t GetWalkAnimationSkippedFrames(const Player &player, Direction dir, bool pmWillBeCalled)
 {
-	int8_t skippedFrames = GetSkippedWalkFrames() - 2;
-	if (CanRunOutsideCombat(player, dir))
-		skippedFrames = 0; // A continuous dungeon step takes six ticks instead of eight.
+	int8_t skippedFrames = GetSkippedWalkFrames(player, dir) - 2;
 	if (pmWillBeCalled)
 		skippedFrames += 1;
 	return skippedFrames;
@@ -2620,9 +2618,11 @@ void PlayWalkingSound(const Player &player)
 		PlaySfxLoc(SfxID::Walk, player.position.tile);
 }
 
-int8_t GetSkippedWalkFrames()
+int8_t GetSkippedWalkFrames(const Player &player, Direction dir)
 {
-	return leveltype == DTYPE_TOWN && sgGameInitInfo.bRunInTown != 0 ? 4 : 0;
+	if (leveltype == DTYPE_TOWN)
+		return sgGameInitInfo.bRunInTown != 0 ? 4 : 0;
+	return CanRunOutsideCombat(player, dir) ? 2 : 0;
 }
 
 void FixPlayerLocation(Player &player, Direction bDir)

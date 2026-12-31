@@ -13,6 +13,7 @@
 #include "headless_mode.hpp"
 #include "levels/gendung.h"
 #include "lighting.h"
+#include "monster.h"
 #include "multi.h"
 #include "options.h"
 #include "player.h"
@@ -145,6 +146,7 @@ protected:
 		dPiece[51][50] = 0;
 		ResetFreeMovement();
 		GetOptions().Hacks.freeMovement.SetValue(false);
+		GetOptions().Gameplay.runOutsideCombat.SetValue(false);
 		std::copy(savedTileProperties_.begin(), savedTileProperties_.end(), std::begin(SOLData));
 		sgGameInitInfo.bRunInTown = savedRunInTown_;
 		gbIsMultiplayer = savedIsMultiplayer_;
@@ -219,6 +221,30 @@ TEST_F(FreeMovementPlayerTest, RunsInTown)
 	Tick(false);
 	EXPECT_EQ(MyPlayer->position.tile, WorldTilePosition(52, 50));
 	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(0, 0));
+}
+
+TEST_F(FreeMovementPlayerTest, RunsOutsideCombat)
+{
+	EnterDungeon();
+	ActiveMonsterCount = 0;
+	GetOptions().Gameplay.runOutsideCombat.SetValue(true);
+
+	for (int i = 0; i < 12; i++)
+		Tick(true);
+	EXPECT_EQ(MyPlayer->position.tile, WorldTilePosition(52, 50));
+	EXPECT_EQ(GetFreeMovementLightOffset(*MyPlayer), WorldTileDisplacement(0, 0));
+
+	NotifyPlayerMonsterCombat(*MyPlayer);
+	for (int i = 0; i < 16; i++)
+		Tick(true);
+	EXPECT_EQ(MyPlayer->position.tile, WorldTilePosition(54, 50));
+	EXPECT_EQ(GetFreeMovementLightOffset(*MyPlayer), WorldTileDisplacement(0, 0));
+
+	// The walk animation must not keep the timing of the run
+	for (int i = 0; i < 8; i++) {
+		Tick(true);
+		EXPECT_EQ(MyPlayer->AnimInfo.getFrameToUseForRendering(), MyPlayer->AnimInfo.currentFrame);
+	}
 }
 
 TEST_F(FreeMovementPlayerTest, StopsAtWall)
