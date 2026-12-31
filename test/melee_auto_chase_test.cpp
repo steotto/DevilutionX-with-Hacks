@@ -10,8 +10,11 @@
 #include "cursor.h"
 #include "diablo.h"
 #include "engine/assets.hpp"
+#include "free_movement.h"
 #include "game_mode.hpp"
+#include "items.h"
 #include "levels/gendung.h"
+#include "lighting.h"
 #include "monster.h"
 #include "msg.h"
 #include "multi.h"
@@ -63,6 +66,7 @@ protected:
 		MyPlayer->_pmode = PM_STAND;
 		MyPlayer->_pHitPoints = Fixed26_6::fromInt(10);
 		MyPlayer->_pdir = Direction::North;
+		MyPlayer->lightId = NO_LIGHT;
 		MyPlayer->_pRSpell = SpellID::Invalid;
 		MyPlayer->position.tile = MyPlayer->position.future = MyPlayer->position.old = PlayerPosition;
 		MyPlayer->occupyTile(PlayerPosition, false);
@@ -82,6 +86,9 @@ protected:
 		Monsters[0] = {};
 		ActiveMonsterCount = 0;
 		dPlayer[PlayerPosition.x][PlayerPosition.y] = 0;
+		dItem[Items[0].position.x][Items[0].position.y] = 0;
+		Items[0] = {};
+		pcursitem = -1;
 		pcursmonst = -1;
 		cursPosition = { -1, -1 };
 		ControllerActionHeld = GameActionType_NONE;
@@ -89,6 +96,8 @@ protected:
 		StandToggle = false;
 		leftStickX = leftStickY = 0;
 		GetOptions().Hacks.noMeleeAutoChase.SetValue(false);
+		GetOptions().Hacks.freeMovement.SetValue(false);
+		ResetFreeMovement();
 		pcurs = savedCursor_;
 		ControlMode = savedControlMode_;
 		currlevel = savedCurrLevel_;
@@ -119,6 +128,25 @@ protected:
 		LastPlayerAction = PlayerActionType::None;
 		PerformPrimaryAction();
 		ProcessGameMessagePackets();
+	}
+
+	static void PressSecondary()
+	{
+		MyPlayer->destAction = ACTION_NONE;
+		ClearLastSentPlayerCmd();
+		ControllerActionHeld = GameActionType_SECONDARY_ACTION;
+		LastPlayerAction = PlayerActionType::None;
+		PerformSecondaryAction();
+		ProcessGameMessagePackets();
+	}
+
+	static void PlaceItem(Point position)
+	{
+		Items[0] = {};
+		Items[0]._itype = ItemType::Misc;
+		Items[0].position = position;
+		Items[0].selectionRegion = SelectionRegion::Bottom;
+		dItem[position.x][position.y] = 1;
 	}
 
 	/** Completes the current action and runs another game tick with the button held. */
@@ -204,6 +232,33 @@ TEST_F(MeleeAutoChaseTest, RangedWeaponStillAttacksDistantMonster)
 	PlaceMonster(PlayerPosition + Displacement { 3, 0 });
 	Press();
 	EXPECT_EQ(MyPlayer->destAction, ACTION_RATTACKMON);
+}
+
+TEST_F(MeleeAutoChaseTest, PicksUpItemWhileHoldingAttack)
+{
+	PlaceItem(PlayerPosition + Displacement { 1, 0 });
+	Press();
+	leftStickX = 1;
+	Hold();
+	PressSecondary();
+	EXPECT_EQ(MyPlayer->destAction, ACTION_PICKUPAITEM);
+}
+
+TEST_F(MeleeAutoChaseTest, WalkingDoesNotCancelPickupDuringSwing)
+{
+	for (const bool freeMovement : { false, true }) {
+		GetOptions().Hacks.freeMovement.SetValue(freeMovement);
+		PlaceItem(PlayerPosition + Displacement { 1, 0 });
+		Press();
+		MyPlayer->_pmode = PM_ATTACK;
+		leftStickX = 1;
+		PressSecondary();
+		plrctrls_after_game_logic();
+		ProcessGameMessagePackets();
+		EXPECT_EQ(MyPlayer->destAction, ACTION_PICKUPAITEM) << "free movement " << freeMovement;
+		MyPlayer->_pmode = PM_STAND;
+		leftStickX = 0;
+	}
 }
 
 } // namespace

@@ -1845,6 +1845,9 @@ void WalkInDir(Player &player, AxisDirection dir)
 		return;
 	}
 
+	if (player._pmode == PM_ATTACK && player.destAction == ACTION_PICKUPAITEM)
+		return; // Let the pickup happen after the swing instead of replacing it with walking
+
 	if (IsFreeMovementEnabled() && !IsStandingGround()) {
 		WalkFreely(player, dir);
 		return;
@@ -2381,17 +2384,17 @@ void plrctrls_after_check_curs_move()
 		FindItemOrObject();
 		FindTrigger();
 	}
+}
 
-	// Maintain cursPosition while attacking tiles so repeat attacks are possible and have a valid target.
-	if (ControllerActionHeld != GameActionType_NONE
-	    && LastPlayerAction == PlayerActionType::Attack
-	    && leveltype != DTYPE_TOWN)
-	{
-		if (IsStandingGround())
-			cursPosition = GetStandGroundAttackTarget(*MyPlayer);
-		else if (IsMeleeAutoChaseDisabled())
-			cursPosition = IsMovementHandlerActive() ? Point { -1, -1 } : GetHeldAttackTarget();
-	}
+Point GetRepeatAttackPosition()
+{
+	if (ControlMode == ControlTypes::KeyboardAndMouse || IsPointAndClick() || leveltype == DTYPE_TOWN || DoomFlag)
+		return cursPosition;
+	if (IsStandingGround())
+		return GetStandGroundAttackTarget(*MyPlayer);
+	if (IsMeleeAutoChaseDisabled())
+		return IsMovementHandlerActive() ? Point { -1, -1 } : GetHeldAttackTarget();
+	return cursPosition;
 }
 
 void plrctrls_every_frame()

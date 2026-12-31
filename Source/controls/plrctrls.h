@@ -12,6 +12,7 @@
 
 #include "controls/controller.h"
 #include "controls/game_controls.h"
+#include "engine/point.hpp"
 #include "player.h"
 
 namespace devilution {
@@ -46,6 +47,11 @@ void SetPointAndClick(bool value);
 
 bool IsPointAndClick();
 bool IsMovementHandlerActive();
+
+/**
+ * @brief Returns the tile to attack again while the attack button is held, or an out of bounds position to not attack.
+ */
+Point GetRepeatAttackPosition();
 
 void DetectInputMethod(const SDL_Event &event, const ControllerButtonEvent &gamepadEvent);
 void ProcessGameAction(const GameAction &action);

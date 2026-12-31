@@ -148,8 +148,8 @@ void RepeatPlayerAction()
 	const bool rangedAttack = myPlayer.UsesRangedWeapon();
 	switch (LastPlayerAction) {
 	case PlayerActionType::Attack:
-		if (InDungeonBounds(cursPosition))
-			NetSendCmdLoc(MyPlayerId, true, rangedAttack ? CMD_RATTACKXY : CMD_SATTACKXY, cursPosition);
+		if (const Point target = GetRepeatAttackPosition(); InDungeonBounds(target))
+			NetSendCmdLoc(MyPlayerId, true, rangedAttack ? CMD_RATTACKXY : CMD_SATTACKXY, target);
 		break;
 	case PlayerActionType::AttackMonsterTarget:
 		if (pcursmonst != -1) {
