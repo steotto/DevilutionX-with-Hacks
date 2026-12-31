@@ -17,7 +17,6 @@
 #include "game_mode.hpp"
 #include "levels/gendung.h"
 #include "lighting.h"
-#include "multi.h"
 #include "nthread.h"
 #include "options.h"
 #include "player.h"
@@ -33,8 +32,8 @@ constexpr float PlayerHalfSize = 0.25F;
 constexpr float OverlapLimit = 0.5F - PlayerHalfSize;
 /** Movement below this fraction of a full step is treated as being blocked. */
 constexpr float MinimumStepFraction = 0.15F;
-/** Same speed-up as used by tile based movement for running in town. */
-constexpr int8_t SkippedFramesRunning = 4;
+/** Speed limit for modified walk animations, the collision check and the margin of the view need steps well below a full tile. */
+constexpr int MinimumTicksPerTile = 4;
 
 struct FreeMovementState {
 	/** The tile the offsets are relative to. They are void if the player was moved elsewhere by other means. */
@@ -280,9 +279,8 @@ void ProcessFreeMovement(Player &player)
 		return;
 	}
 
-	const bool isRunning = leveltype == DTYPE_TOWN && sgGameInitInfo.bRunInTown != 0;
-	const int8_t skippedFrames = isRunning ? SkippedFramesRunning : 0;
-	const float stepLength = 1.F / static_cast<float>(std::max(player._pWFrames - skippedFrames, 4));
+	const int8_t skippedFrames = GetSkippedWalkFrames();
+	const float stepLength = 1.F / static_cast<float>(std::max(player._pWFrames - skippedFrames, MinimumTicksPerTile));
 	const GroundVector step { request->x * stepLength, request->y * stepLength };
 	const Point tile = player.position.tile;
 	const GroundVector target = MoveWithCollision(State.current, step, [&](Displacement distance) {

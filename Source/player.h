@@ -968,6 +968,8 @@ void SetPlayerOld(Player &player);
 /** @brief Plays the sound of steps if the current animation frame calls for it. */
 void PlayWalkingSound(const Player &player);
 void FixPlayerLocation(Player &player, Direction bDir);
+/** @brief Number of frames that are skipped in each cycle of the walk animation, to run in town. */
+int8_t GetSkippedWalkFrames();
 void StartStand(Player &player, Direction dir);
 void StartPlrBlock(Player &player, Direction dir);
 void FixPlrWalkTags(const Player &player);

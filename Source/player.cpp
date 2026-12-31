@@ -143,9 +143,7 @@ void HandleWalkMode(Player &player, Direction dir)
 
 void StartWalkAnimation(Player &player, Direction dir, bool pmWillBeCalled)
 {
-	int8_t skippedFrames = -2;
-	if (leveltype == DTYPE_TOWN && sgGameInitInfo.bRunInTown != 0)
-		skippedFrames = 2;
+	int8_t skippedFrames = GetSkippedWalkFrames() - 2;
 	if (pmWillBeCalled)
 		skippedFrames += 1;
 	NewPlrAnim(player, player_graphic::Walk, dir, AnimationDistributionFlags::ProcessAnimationPending, skippedFrames);
@@ -2541,6 +2539,11 @@ void PlayWalkingSound(const Player &player)
 		return;
 	if (IsAnyOf(player.AnimInfo.currentFrame, 0, 4))
 		PlaySfxLoc(SfxID::Walk, player.position.tile);
+}
+
+int8_t GetSkippedWalkFrames()
+{
+	return leveltype == DTYPE_TOWN && sgGameInitInfo.bRunInTown != 0 ? 4 : 0;
 }
 
 void FixPlayerLocation(Player &player, Direction bDir)

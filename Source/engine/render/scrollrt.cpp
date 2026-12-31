@@ -1233,11 +1233,15 @@ void CalcFirstTilePosition(Point &position, Displacement &offset)
 			break;
 		}
 	}
-	if (GetFreeMovementOffset(myPlayer) != Displacement { 0, 0 }) {
-		// The offset is up to half a tile in any direction, DrawGame adds the same margin on the other sides
-		offset.deltaX -= TILE_WIDTH / 2;
-		offset.deltaY -= TILE_HEIGHT / 2;
-		position += Direction::NorthWest;
+	// The offset exceeds half a tile right after entering a tile, so this needs the same margins as walking a whole tile
+	const Displacement freeMovementOffset = GetFreeMovementOffset(myPlayer);
+	if (freeMovementOffset.deltaX < 0) {
+		offset.deltaX -= TILE_WIDTH;
+		position += Direction::West;
+	}
+	if (freeMovementOffset.deltaY < 0) {
+		offset.deltaY -= TILE_HEIGHT;
+		position += Direction::North;
 	}
 }
 
@@ -1289,10 +1293,11 @@ void DrawGame(const Surface &fullOut, Point position, Displacement offset)
 			break;
 		}
 	}
-	if (GetFreeMovementOffset(*MyPlayer) != Displacement { 0, 0 }) {
+	const Displacement freeMovementOffset = GetFreeMovementOffset(*MyPlayer);
+	if (freeMovementOffset.deltaX != 0)
 		columns++;
+	if (freeMovementOffset.deltaY != 0)
 		rows += 2;
-	}
 	myPlayerDrawShift = GetFreeMovementDrawShift(*MyPlayer);
 
 #ifdef DUN_RENDER_STATS

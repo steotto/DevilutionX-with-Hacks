@@ -925,11 +925,10 @@ struct HackOptions : OptionCategoryBase {
 	OptionEntryBoolean maximizeRandomItemValues;
 
 	OptionEntryInt<std::uint32_t> maxPlayerResistance;
+	OptionEntryBoolean freeMovement;
 
 	OptionEntryBoolean preventMonsterEscape;
 	OptionEntryBoolean disableBlackDeathHpPenalty;
-
-	OptionEntryBoolean freeMovement;
 
 	OptionEntryBoolean spawnInTownCenter;
 	OptionEntryBoolean moveTownersToCenter;

@@ -115,6 +115,9 @@ protected:
 		savedHeadlessMode_ = HeadlessMode;
 		savedLevelType_ = leveltype;
 		savedProcessPlayers_ = gbProcessPlayers;
+		savedIsMultiplayer_ = gbIsMultiplayer;
+		savedRunInTown_ = sgGameInitInfo.bRunInTown;
+		std::copy(std::begin(SOLData), std::end(SOLData), savedTileProperties_.begin());
 		HeadlessMode = true;
 		gbIsMultiplayer = false;
 		gbProcessPlayers = true;
@@ -139,8 +142,12 @@ protected:
 	void TearDown() override
 	{
 		dPlayer[MyPlayer->position.tile.x][MyPlayer->position.tile.y] = 0;
+		dPiece[51][50] = 0;
 		ResetFreeMovement();
 		GetOptions().Hacks.freeMovement.SetValue(false);
+		std::copy(savedTileProperties_.begin(), savedTileProperties_.end(), std::begin(SOLData));
+		sgGameInitInfo.bRunInTown = savedRunInTown_;
+		gbIsMultiplayer = savedIsMultiplayer_;
 		gbProcessPlayers = savedProcessPlayers_;
 		leveltype = savedLevelType_;
 		HeadlessMode = savedHeadlessMode_;
@@ -154,8 +161,19 @@ protected:
 		ProcessFreeMovement(*MyPlayer);
 	}
 
+	static void EnterDungeon()
+	{
+		leveltype = DTYPE_CATHEDRAL;
+		InitLighting();
+		MyPlayer->lightId = AddLight(MyPlayer->position.tile, 10);
+		ASSERT_NE(MyPlayer->lightId, NO_LIGHT);
+	}
+
 private:
 	bool savedHeadlessMode_ = false;
+	bool savedIsMultiplayer_ = false;
+	uint8_t savedRunInTown_ = 0;
+	std::array<TileProperties, MAXTILES> savedTileProperties_ {};
 	bool savedProcessPlayers_ = false;
 	dungeon_type savedLevelType_ = DTYPE_TOWN;
 };
@@ -190,6 +208,90 @@ TEST_F(FreeMovementPlayerTest, OffsetIsDroppedWhenPlayerIsMovedElsewhere)
 	MyPlayer->position.tile = MyPlayer->position.future = { 60, 60 };
 	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(0, 0));
 	Tick(false);
+	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(0, 0));
+}
+
+TEST_F(FreeMovementPlayerTest, RunsInTown)
+{
+	sgGameInitInfo.bRunInTown = 1;
+	for (int i = 0; i < 8; i++)
+		Tick(true);
+	Tick(false);
+	EXPECT_EQ(MyPlayer->position.tile, WorldTilePosition(52, 50));
+	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(0, 0));
+}
+
+TEST_F(FreeMovementPlayerTest, StopsAtWall)
+{
+	SOLData[1] = TileProperties::Solid;
+	dPiece[51][50] = 1;
+	for (int i = 0; i < 6; i++)
+		Tick(true);
+	EXPECT_FALSE(IsFreeWalking(*MyPlayer));
+	EXPECT_EQ(MyPlayer->getGraphic(), player_graphic::Stand);
+	EXPECT_EQ(MyPlayer->_pdir, Direction::SouthEast);
+	EXPECT_EQ(MyPlayer->position.tile, WorldTilePosition(50, 50));
+	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(8, 4));
+}
+
+TEST_F(FreeMovementPlayerTest, IsDrawnWithOverlappedTile)
+{
+	for (int i = 0; i < 3; i++)
+		Tick(true);
+	Tick(false);
+	EXPECT_EQ(GetFreeMovementDrawShift(*MyPlayer), Displacement(1, 0));
+
+	MyPlayer->_pmode = PM_WALK_SOUTHWARDS;
+	EXPECT_EQ(GetFreeMovementDrawShift(*MyPlayer), Displacement(0, 0));
+}
+
+TEST_F(FreeMovementPlayerTest, LightFollowsPlayerAndStaysAfterAction)
+{
+	EnterDungeon();
+	for (int i = 0; i < 3; i++)
+		Tick(true);
+	Tick(false);
+	const DisplacementOf<int8_t> expected { 3, 0 };
+	EXPECT_EQ(Lights[MyPlayer->lightId].position.offset, expected);
+
+	StartStand(*MyPlayer, Direction::North);
+	EXPECT_EQ(Lights[MyPlayer->lightId].position.offset, expected);
+}
+
+TEST_F(FreeMovementPlayerTest, TileBasedWalkEndsAtCentreOfTile)
+{
+	for (int i = 0; i < 3; i++)
+		Tick(true);
+	Tick(false);
+
+	NewPlrAnim(*MyPlayer, player_graphic::Walk, Direction::SouthEast);
+	MyPlayer->_pmode = PM_WALK_SOUTHWARDS;
+	int lastOffset = 3;
+	while (!MyPlayer->AnimInfo.isLastFrame()) {
+		Tick(false);
+		const int offset = GetFreeMovementLightOffset(*MyPlayer).deltaX;
+		EXPECT_LE(offset, lastOffset);
+		lastOffset = offset;
+	}
+	EXPECT_EQ(lastOffset, 0);
+}
+
+TEST_F(FreeMovementPlayerTest, DisablingOptionRestoresTileBasedPosition)
+{
+	EnterDungeon();
+	for (int i = 0; i < 3; i++)
+		Tick(true);
+	EXPECT_TRUE(IsFreeWalking(*MyPlayer));
+
+	GetOptions().Hacks.freeMovement.SetValue(false);
+	Tick(true);
+	EXPECT_FALSE(IsFreeWalking(*MyPlayer));
+	EXPECT_EQ(MyPlayer->getGraphic(), player_graphic::Stand);
+	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(0, 0));
+	EXPECT_EQ(Lights[MyPlayer->lightId].position.offset, DisplacementOf<int8_t>(0, 0));
+
+	Tick(true);
+	EXPECT_FALSE(IsFreeWalking(*MyPlayer));
 	EXPECT_EQ(GetFreeMovementOffset(*MyPlayer), Displacement(0, 0));
 }
 
