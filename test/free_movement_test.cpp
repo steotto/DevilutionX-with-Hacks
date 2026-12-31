@@ -146,7 +146,7 @@ protected:
 		dPiece[51][50] = 0;
 		ResetFreeMovement();
 		GetOptions().Hacks.freeMovement.SetValue(false);
-		GetOptions().Gameplay.runOutsideCombat.SetValue(false);
+		GetOptions().Hacks.runOutsideCombat.SetValue(false);
 		std::copy(savedTileProperties_.begin(), savedTileProperties_.end(), std::begin(SOLData));
 		sgGameInitInfo.bRunInTown = savedRunInTown_;
 		gbIsMultiplayer = savedIsMultiplayer_;
@@ -227,7 +227,7 @@ TEST_F(FreeMovementPlayerTest, RunsOutsideCombat)
 {
 	EnterDungeon();
 	ActiveMonsterCount = 0;
-	GetOptions().Gameplay.runOutsideCombat.SetValue(true);
+	GetOptions().Hacks.runOutsideCombat.SetValue(true);
 
 	for (int i = 0; i < 12; i++)
 		Tick(true);

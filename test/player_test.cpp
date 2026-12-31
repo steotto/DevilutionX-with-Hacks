@@ -34,7 +34,7 @@ protected:
 		gbIsMultiplayer = false;
 		sgGameInitInfo.bRunInTown = 0;
 		sgGameInitInfo.nTickRate = 20;
-		GetOptions().Gameplay.runOutsideCombat.SetValue(true);
+		GetOptions().Hacks.runOutsideCombat.SetValue(true);
 		player_.position.tile = { 50, 50 };
 		player_.destAction = ACTION_NONE;
 		player_._pLightRad = 10;
@@ -51,7 +51,7 @@ protected:
 		monster_ = std::move(originalMonster_);
 		ActiveMonsters[0] = originalActiveMonster_;
 		ActiveMonsterCount = originalActiveCount_;
-		GetOptions().Gameplay.runOutsideCombat.SetValue(originalEnabled_);
+		GetOptions().Hacks.runOutsideCombat.SetValue(originalEnabled_);
 		sgGameInitInfo.bRunInTown = originalRunInTown_;
 		sgGameInitInfo.nTickRate = originalTickRate_;
 		gbIsMultiplayer = originalMultiplayer_;
@@ -96,7 +96,7 @@ private:
 	Monster originalMonster_ = std::move(monster_);
 	const unsigned originalActiveMonster_ = ActiveMonsters[0];
 	const size_t originalActiveCount_ = ActiveMonsterCount;
-	const bool originalEnabled_ = *GetOptions().Gameplay.runOutsideCombat;
+	const bool originalEnabled_ = *GetOptions().Hacks.runOutsideCombat;
 	const uint8_t originalRunInTown_ = sgGameInitInfo.bRunInTown;
 	const uint8_t originalTickRate_ = sgGameInitInfo.nTickRate;
 	const bool originalMultiplayer_ = gbIsMultiplayer;
@@ -106,9 +106,9 @@ private:
 
 TEST_F(RunOutsideCombat, DisabledByDefault)
 {
-	const GameplayOptions defaults;
+	const HackOptions defaults;
 	EXPECT_FALSE(*defaults.runOutsideCombat);
-	GetOptions().Gameplay.runOutsideCombat.SetValue(false);
+	GetOptions().Hacks.runOutsideCombat.SetValue(false);
 	EXPECT_EQ(SkippedFrames(), -2);
 	EXPECT_EQ(SkippedFrames(Direction::SouthEast, true), -1);
 }
@@ -120,7 +120,7 @@ TEST_F(RunOutsideCombat, DungeonRunIsSlowerThanTownRun)
 	leveltype = DTYPE_TOWN;
 	EXPECT_EQ(SkippedFrames(), -2);
 	sgGameInitInfo.bRunInTown = 1;
-	GetOptions().Gameplay.runOutsideCombat.SetValue(false);
+	GetOptions().Hacks.runOutsideCombat.SetValue(false);
 	EXPECT_EQ(SkippedFrames(), 2);
 	EXPECT_EQ(SkippedFrames(Direction::SouthEast, true), 3);
 }
@@ -223,7 +223,7 @@ TEST_F(RunOutsideCombat, RecentCombatBlocksRunningTemporarily)
 
 	NotifyPlayerMonsterCombat(player_);
 	EXPECT_EQ(SkippedFrames(), -2);
-	GetOptions().Gameplay.runOutsideCombat.SetValue(false);
+	GetOptions().Hacks.runOutsideCombat.SetValue(false);
 	UpdateCooldown();
 	EXPECT_EQ(player_.runOutsideCombatCooldown, 0);
 }

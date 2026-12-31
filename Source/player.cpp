@@ -145,7 +145,7 @@ void HandleWalkMode(Player &player, Direction dir)
 bool IsRunOutsideCombatEnabled(const Player &player)
 {
 	return leveltype != DTYPE_NONE && leveltype != DTYPE_TOWN && !gbIsMultiplayer && &player == MyPlayer
-	    && !demo::IsRunning() && !demo::IsRecording() && *GetOptions().Gameplay.runOutsideCombat;
+	    && !demo::IsRunning() && !demo::IsRecording() && *GetOptions().Hacks.runOutsideCombat;
 }
 
 bool HasVisibleMonsterNearby(const Player &player, WorldTilePosition next)

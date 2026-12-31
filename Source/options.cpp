@@ -892,7 +892,6 @@ GameplayOptions::GameplayOptions()
     : OptionCategoryBase("Game", N_("Gameplay"), N_("Gameplay Settings"))
     , tickRate("Speed", OptionEntryFlags::Invisible, "Speed", "Gameplay ticks per second.", 20)
     , runInTown("Run in Town", OptionEntryFlags::CantChangeInMultiPlayer, N_("Run in Town"), N_("Enable jogging/fast walking in town for Diablo and Hellfire. This option was introduced in the expansion."), false)
-    , runOutsideCombat("Run Outside Combat", OptionEntryFlags::CantChangeInMultiPlayer, N_("Run Outside Combat"), N_("Move faster in dungeons when no monsters are visible nearby and you are not in combat. Singleplayer only."), false)
     , grabInput("Grab Input", OptionEntryFlags::None, N_("Grab Input"), N_("When enabled mouse is locked to the game window."), false)
     , pauseOnFocusLoss("Pause Game When Window Loses Focus", OptionEntryFlags::None, N_("Pause Game When Window Loses Focus"), N_("When enabled, the game will pause when focus is lost."), true)
     , theoQuest("Theo Quest", OptionEntryFlags::CantChangeInGame | OptionEntryFlags::OnlyHellfire, N_("Theo Quest"), N_("Enable Little Girl quest."), false)
@@ -955,7 +954,6 @@ std::vector<OptionEntryBase *> GameplayOptions::GetEntries()
 		&theoQuest,
 		&cowQuest,
 		&runInTown,
-		&runOutsideCombat,
 		&quickCast,
 		&testBard,
 		&testBarbarian,
@@ -1742,6 +1740,7 @@ HackOptions::HackOptions()
 	, maxPlayerResistance("Maximum Player Resistances", OptionEntryFlags::None, N_("Maximum Player Resistances"), "Maximum possible percentage of player resistances (Magic, Fire, Lightning)", 75, { 0, 25, 50, 75, 80, 85, 90, 95 })
 	, freeMovement("Free Movement", OptionEntryFlags::None, N_("Free Movement"), N_("Walk at any angle and stop anywhere instead of moving from tile to tile (controller only, single player only)"), false)
 	, noMeleeAutoChase("No Melee Auto-Chase", OptionEntryFlags::None, N_("No Melee Auto-Chase"), N_("Attacking with a melee weapon never walks to a distant monster, it swings on the spot instead (controller only)"), false)
+	, runOutsideCombat("Run Outside Combat", OptionEntryFlags::CantChangeInMultiPlayer, N_("Run Outside Combat"), N_("Move faster in dungeons when no monsters are visible nearby and you are not in combat. Singleplayer only."), false)
 	, preventMonsterEscape("Prevent Monsters from escaping", OptionEntryFlags::None, N_("Prevent Monsters from escaping"), "Prevent ranged monsters from trying to escape", true)
 	, disableBlackDeathHpPenalty("Disable Black Death HP Penalty", OptionEntryFlags::None, N_("Disable Black Death HP Penalty"), "Prevent Black Death Zombies from permanently reducing maximum HP", true)
 	, spawnInTownCenter("Spawn in Town Center", OptionEntryFlags::None, N_("Spawn in Town Center"), "Spawn the player in the center of town", true)
@@ -1780,6 +1779,7 @@ std::vector<OptionEntryBase *> HackOptions::GetEntries()
 		&maxPlayerResistance,
 		&freeMovement,
 		&noMeleeAutoChase,
+		&runOutsideCombat,
 		&preventMonsterEscape,
 		&disableBlackDeathHpPenalty,
 		&spawnInTownCenter,
