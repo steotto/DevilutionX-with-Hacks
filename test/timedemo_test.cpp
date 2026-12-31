@@ -11,6 +11,7 @@
 #include "engine/assets.hpp"
 #include "engine/demomode.h"
 #include "game_mode.hpp"
+#include "hack_options.hpp"
 #include "headless_mode.hpp"
 #include "init.hpp"
 #include "lua/lua_global.hpp"
@@ -58,6 +59,7 @@ void RunTimedemo(std::string timedemoFolderName)
 
 	InitKeymapActions();
 	LoadOptions();
+	UseVanillaHackOptions();
 	demo::OverrideOptions();
 	LuaInitialize();
 

@@ -1,6 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include "hack_options.hpp"
 #include "items.h"
 #include "player.h"
 #include "stores.h"
@@ -16,6 +17,8 @@ using ::testing::AnyOf;
 using ::testing::Eq;
 
 constexpr int SEED = 75357;
+constexpr size_t PremiumItemCount = 6;
+constexpr size_t PremiumItemCountHf = 15;
 constexpr const char MissingMpqAssetsSkipReason[] = "MPQ assets (spawn.mpq or DIABDAT.MPQ) not found - skipping test suite";
 
 std::string itemtype_str(ItemType type);
@@ -88,6 +91,7 @@ public:
 		gbIsHellfire = false;
 		PremiumItemLevel = 1;
 		CreatePlayer(*MyPlayer, HeroClass::Warrior);
+		UseVanillaHackOptions();
 		SetRndSeed(SEED);
 	}
 
@@ -193,211 +197,127 @@ TEST_F(VendorTest, SmithGenHf)
 	}
 }
 
+/**
+ * In this fork, the level of premium items is random: from 1 below up to 3 above the character level.
+ */
+void ExpectPremiumItems(size_t count, int minLevel, int maxLevel)
+{
+	EXPECT_EQ(PremiumItems.size(), count);
+
+	for (size_t i = 0; i < PremiumItems.size(); i++) {
+		const int level = PremiumItems[i]._iCreateInfo & CF_LEVEL;
+		EXPECT_GE(level, minLevel) << "Index: " << i;
+		EXPECT_LE(level, maxLevel) << "Index: " << i;
+		if (gbIsHellfire) {
+			EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
+		} else {
+			EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
+		}
+	}
+}
+
 TEST_F(VendorTest, PremiumQlvl1to5)
 {
 	// Test starting the game as a level 1 character
 	MyPlayer->setCharacterLevel(1);
 	PremiumItems.clear();
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
+	ExpectPremiumItems(PremiumItemCount, 1, 4);
 
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 1, 1, 1, 1, 2, 3 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
-
-	// Test level ups
+	// Test level ups, each one replaces a third of the items
 	MyPlayer->setCharacterLevel(5);
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 4, 4, 5, 5, 6, 7 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCount, 2, 8);
 }
 
 TEST_F(VendorTest, PremiumQlvl25)
 {
-	constexpr int QLVLS[] = { 24, 24, 25, 25, 26, 27 };
-
 	// Test starting the game as a level 25 character
 	MyPlayer->setCharacterLevel(25);
 	PremiumItems.clear();
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCount, 22, 28);
 
 	// Test buying select items
 	ReplacePremium(*MyPlayer, 0);
 	ReplacePremium(*MyPlayer, 3);
 	ReplacePremium(*MyPlayer, 5);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCount, 22, 28);
 }
 
 TEST_F(VendorTest, PremiumQlvl30Plus)
 {
-	constexpr int QLVLS[] = { 30, 30, 30, 30, 30, 30 };
-
 	// Finally test level 30+ characters
 	MyPlayer->setCharacterLevel(31);
 	PremiumItems.clear();
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
-
-	// Test buying select items
-	ReplacePremium(*MyPlayer, 0);
-	ReplacePremium(*MyPlayer, 3);
-	ReplacePremium(*MyPlayer, 5);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCount, 28, 30);
 
 	// Test 30+ levelling
 	MyPlayer->setCharacterLevel(35);
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCount, 30, 30);
 
 	// Test buying select items
 	ReplacePremium(*MyPlayer, 0);
 	ReplacePremium(*MyPlayer, 3);
 	ReplacePremium(*MyPlayer, 5);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItems);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatch(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCount, 30, 30);
 }
 
 TEST_F(VendorTest, HfPremiumQlvl1to5)
 {
-	// Test level 1 character item qlvl
+	gbIsHellfire = true;
+	GetOptions().Hacks.griswoldNumberOfItems.SetValue(PremiumItemCountHf);
+	// Test starting the game as a level 1 character
 	MyPlayer->setCharacterLevel(1);
 	PremiumItems.clear();
-	gbIsHellfire = true;
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
+	ExpectPremiumItems(PremiumItemCountHf, 1, 4);
 
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 4, 4 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
-
-	// Test level ups
+	// Test level ups, each one replaces a third of the items
 	MyPlayer->setCharacterLevel(5);
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 3, 3, 4, 4, 4, 4, 5, 5, 5, 6, 6, 6, 7, 7, 8 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCountHf, 2, 8);
 }
 
 TEST_F(VendorTest, HfPremiumQlvl25)
 {
-	// Test starting game as a level 25 character
+	gbIsHellfire = true;
+	GetOptions().Hacks.griswoldNumberOfItems.SetValue(PremiumItemCountHf);
+	// Test starting the game as a level 25 character
 	MyPlayer->setCharacterLevel(25);
 	PremiumItems.clear();
-	gbIsHellfire = true;
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 23, 23, 23, 24, 24, 24, 25, 25, 25, 26, 26, 26, 27, 27, 28 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCountHf, 22, 28);
 
 	// Test buying select items
 	ReplacePremium(*MyPlayer, 0);
 	ReplacePremium(*MyPlayer, 7);
 	ReplacePremium(*MyPlayer, 14);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 24, 23, 23, 24, 24, 24, 25, 26, 25, 26, 26, 26, 27, 27, 28 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCountHf, 22, 28);
 }
 
 TEST_F(VendorTest, HfPremiumQlvl30Plus)
 {
+	gbIsHellfire = true;
+	GetOptions().Hacks.griswoldNumberOfItems.SetValue(PremiumItemCountHf);
 	// Finally test level 30+ characters
 	MyPlayer->setCharacterLevel(31);
 	PremiumItems.clear();
-	gbIsHellfire = true;
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 29, 29, 29, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
-
-	// Test buying select items
-	ReplacePremium(*MyPlayer, 0);
-	ReplacePremium(*MyPlayer, 7);
-	ReplacePremium(*MyPlayer, 14);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		constexpr int QLVLS[] = { 30, 29, 29, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 };
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
-
-	constexpr int QLVLS[] = { 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 };
+	ExpectPremiumItems(PremiumItemCountHf, 28, 30);
 
 	// Test 30+ levelling
 	MyPlayer->setCharacterLevel(35);
 	SpawnPremium(*MyPlayer);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCountHf, 30, 30);
 
 	// Test buying select items
 	ReplacePremium(*MyPlayer, 0);
 	ReplacePremium(*MyPlayer, 7);
 	ReplacePremium(*MyPlayer, 14);
-	EXPECT_EQ(PremiumItems.size(), NumSmithItemsHf);
-
-	for (size_t i = 0; i < PremiumItems.size(); i++) {
-		EXPECT_EQ(PremiumItems[i]._iCreateInfo & CF_LEVEL, QLVLS[i]) << "Index: " << i;
-		EXPECT_THAT(PremiumItems[i]._itype, AnyOf(SmithTypeMatchHf(i), PremiumTypeMatch(i)));
-	}
+	ExpectPremiumItems(PremiumItemCountHf, 30, 30);
 }
 
 TEST_F(VendorTest, WitchGen)

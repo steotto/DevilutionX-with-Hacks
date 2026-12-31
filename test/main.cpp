@@ -4,6 +4,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "hack_options.hpp"
 #include "headless_mode.hpp"
 #include "options.h"
 #include "utils/paths.h"
@@ -82,6 +83,8 @@ int main(int argc, char **argv)
 {
 	// Disable error dialogs.
 	devilution::HeadlessMode = true;
+
+	devilution::UseVanillaHackOptions();
 
 #if SDL_VERSION_ATLEAST(2, 0, 0)
 	// Disable hardware cursor while testing.

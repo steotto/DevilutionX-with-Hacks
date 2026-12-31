@@ -37,6 +37,7 @@ set(tests
   effects_test
   free_movement_test
   game_controls_test
+  hacks_test
   inv_test
   items_test
   lua_events_test
