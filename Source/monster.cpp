@@ -1027,10 +1027,6 @@ void StartFadein(Monster &monster, Direction md, bool backwards)
 
 void StartFadeout(Monster &monster, Direction md, bool backwards)
 {
-	if (*GetOptions().Hacks.preventMonsterEscape) {
-		return;
-	}
-
 	NewMonsterAnim(monster, MonsterGraphic::Special, md);
 	monster.mode = MonsterMode::FadeOut;
 	monster.position.future = monster.position.tile;
@@ -2560,7 +2556,7 @@ void SneakAi(Monster &monster)
 	if (distanceToEnemy < dist && (monster.flags & MFLAG_HIDDEN) != 0) {
 		StartFadein(monster, md, false);
 	} else {
-		if ((distanceToEnemy >= dist + 1) && (monster.flags & MFLAG_HIDDEN) == 0) {
+		if ((distanceToEnemy >= dist + 1) && (monster.flags & MFLAG_HIDDEN) == 0 && !*GetOptions().Hacks.preventMonsterEscape) {
 			StartFadeout(monster, md, true);
 		} else {
 			if (monster.goal == MonsterGoal::Retreat
@@ -2737,8 +2733,9 @@ void CounselorAi(Monster &monster)
 		MonstCheckDoors(monster);
 	const int v = GenerateRnd(100);
 	const unsigned distanceToEnemy = monster.distanceToEnemy();
+	const bool canEscape = !*GetOptions().Hacks.preventMonsterEscape;
 	if (monster.goal == MonsterGoal::Retreat) {
-		if (monster.goalVar1++ <= 3 && *GetOptions().Hacks.preventMonsterEscape == 0)
+		if (monster.goalVar1++ <= 3 && canEscape)
 			RandomWalk(monster, Opposite(md));
 		else {
 			monster.goal = MonsterGoal::Normal;
@@ -2746,7 +2743,7 @@ void CounselorAi(Monster &monster)
 		}
 	} else if (monster.goal == MonsterGoal::Move) {
 		if (distanceToEnemy >= 2 && monster.activeForTicks == UINT8_MAX && dTransVal[monster.position.tile.x][monster.position.tile.y] == dTransVal[monster.enemyPosition.x][monster.enemyPosition.y]) {
-			if ((monster.goalVar1++ < static_cast<int>(2 * distanceToEnemy) || !DirOK(monster, md)) && *GetOptions().Hacks.preventMonsterEscape == 0) {
+			if ((monster.goalVar1++ < static_cast<int>(2 * distanceToEnemy) || !DirOK(monster, md)) && canEscape) {
 				RoundWalk(monster, md, &monster.goalVar2);
 			} else {
 				monster.goal = MonsterGoal::Normal;
@@ -2761,7 +2758,7 @@ void CounselorAi(Monster &monster)
 			if (v < 5 * (monster.intelligence + 10) && LineClearMovingMissile(monster.position.tile, monster.enemyPosition)) {
 				constexpr MissileID MissileTypes[4] = { MissileID::Firebolt, MissileID::ChargedBolt, MissileID::LightningControl, MissileID::Fireball };
 				StartRangedAttack(monster, MissileTypes[monster.intelligence], RandomIntBetween(monster.minDamage, monster.maxDamage));
-			} else if (GenerateRnd(100) < 30) {
+			} else if (canEscape && GenerateRnd(100) < 30) {
 				monster.goal = MonsterGoal::Move;
 				monster.goalVar1 = 0;
 				StartFadeout(monster, md, false);
@@ -2770,7 +2767,7 @@ void CounselorAi(Monster &monster)
 			}
 		} else {
 			monster.direction = md;
-			if (monster.hitPoints < (monster.maxHitPoints / 2)) {
+			if (canEscape && monster.hitPoints < (monster.maxHitPoints / 2)) {
 				monster.goal = MonsterGoal::Retreat;
 				monster.goalVar1 = 0;
 				StartFadeout(monster, md, false);

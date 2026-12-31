@@ -2032,9 +2032,13 @@ void SpawnOnePremium(Item &premiumItem, int plvl, const Player &player)
 	dexterity += dexterity / 5;
 	magic += magic / 5;
 
-	const int maxCount = 500;
+	// The filters may be impossible to satisfy, so give up on them after a while and generate a regular item instead.
+	const bool hasFilters = enforcedItemType != ItemType::None || minItemValue > 0 || maxItemValue > 0;
+	const int maxFilteredCount = hasFilters ? 500 : 0;
+	const int maxCount = maxFilteredCount + 500;
 	const bool unlimited = !gbIsHellfire; // TODO: This could lead to an infinite loop if a suitable item can never be generated
 	for (int count = 0; unlimited || count < maxCount; count++) {
+		const bool useFilters = count < maxFilteredCount;
 		premiumItem = {};
 		premiumItem._iSeed = AdvanceRndSeed();
 		SetRndSeed(premiumItem._iSeed);
@@ -2042,14 +2046,16 @@ void SpawnOnePremium(Item &premiumItem, int plvl, const Player &player)
 		GetItemAttrs(premiumItem, itemType, plvl);
 		GetItemBonus(player, premiumItem, plvl / 2, plvl, true, !gbIsHellfire); // DON'T TOUCH THIS LINE, or else you get white or invalid items
 
-		if (enforcedItemType != ItemType::None && premiumItem._itype != enforcedItemType) {
-			continue;
-		}
-		if (minItemValue > 0 && premiumItem._iIvalue < minItemValue) {
-			continue;
-		}
-		if (maxItemValue > 0 && premiumItem._iIvalue > maxItemValue) {
-			continue;
+		if (useFilters) {
+			if (enforcedItemType != ItemType::None && premiumItem._itype != enforcedItemType) {
+				continue;
+			}
+			if (minItemValue > 0 && premiumItem._iIvalue < minItemValue) {
+				continue;
+			}
+			if (maxItemValue > 0 && premiumItem._iIvalue > maxItemValue) {
+				continue;
+			}
 		}
 
 		if (!gbIsHellfire) {
@@ -2095,7 +2101,7 @@ void SpawnOnePremium(Item &premiumItem, int plvl, const Player &player)
 			    && premiumItem._iMinStr <= strength
 			    && premiumItem._iMinMag <= magic
 			    && premiumItem._iMinDex <= dexterity
-			    && (premiumItem._iIvalue >= itemValue || minItemValue > 0 || maxItemValue > 0)) {
+			    && (premiumItem._iIvalue >= itemValue || (useFilters && (minItemValue > 0 || maxItemValue > 0)))) {
 				break;
 			}
 		}
@@ -5180,13 +5186,13 @@ bool ApplyOilToItem(Item &item, Player &player)
 	case IMISC_OILACC:
 		if (item._iPLToHit < 50) {
 			item._iPLToHit += RandomIntBetween(1, 2);
-			item._iPLToHit = std::clamp(static_cast<int>(item._iPLToHit), 0, 50);
+			item._iPLToHit = std::min<int>(item._iPLToHit, 50);
 		}
 		break;
 	case IMISC_OILMAST:
 		if (item._iPLToHit < 100) {
 			item._iPLToHit += RandomIntBetween(3, 5);
-			item._iPLToHit = std::clamp(static_cast<int>(item._iPLToHit), 0, 100);
+			item._iPLToHit = std::min<int>(item._iPLToHit, 100);
 		}
 		break;
 	case IMISC_OILSHARP:
@@ -5234,13 +5240,13 @@ bool ApplyOilToItem(Item &item, Player &player)
 	case IMISC_OILHARD:
 		if (item._iAC < 60) {
 			item._iAC += RandomIntBetween(1, 2);
-			item._iAC = std::clamp(static_cast<int>(item._iAC), 0, 60);
+			item._iAC = std::min<int>(item._iAC, 60);
 		}
 		break;
 	case IMISC_OILIMP:
 		if (item._iAC < 120) {
 			item._iAC += RandomIntBetween(3, 5);
-			item._iAC = std::clamp(static_cast<int>(item._iAC), 0, 120);
+			item._iAC = std::min<int>(item._iAC, 120);
 		}
 		break;
 	default:
